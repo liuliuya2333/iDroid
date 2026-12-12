@@ -852,6 +852,44 @@ SpringBoard lets it receive the same `--guest-env` settings as the control.
 python3 gpu/perf/sustained.py --replay home.json --swap-clock-log ikernel.log
 ```
 
+### Android window refresh and compositor submissions
+
+The Android window is an AImageReader. Its backend reported a 60 Hz
+screen even when ikernel selected 120 Hz. The window could draw both
+incoming frames, but the virtual display acknowledged them on its own
+60 Hz clock. The Android launcher and shell GPU boot now pass the guest
+rate to reims. Its Android screen uses that rate for its timing and its
+offered mode. A host supplying no rate keeps the 60 Hz default.
+
+Two 21-second first-page traces used `reims_vgpu::graphics::present_timing`.
+For a present answered on a later refresh, add its age since the previous
+refresh to its time awaiting an answer, then divide by the number of
+refreshes crossed. Across 2,477 old and 2,461 new records the median
+period changed from 16.666 to 8.333 ms. Median time from taking a present
+to answering it fell from 8.397 to 3.795 ms, and P95 from 16.328 to
+6.245 ms. These timestamps describe the virtual display's reply.
+
+With logging off, one minute per scene at 1170 × 2532 gave:
+
+| Scene | Actual FPS | P99 interval | Maximum | Slowest full second |
+| --- | ---: | ---: | ---: | ---: |
+| First Home Screen | 105.25 | 24.93 ms | 44.32 ms | 94 |
+| Icon page | 109.40 | 24.93 ms | 49.86 ms | 88 |
+| Settings list | 113.35 | 16.62 ms | 24.94 ms | 100 |
+
+The preceding clock's one-minute first-page run reached 106.01 FPS,
+P99 24.94 ms. The clock correction improved acknowledgement latency
+without a measurable first-page throughput gain in this comparison.
+
+In an earlier trace, 1,511 actual panel presents matched SurfaceFlinger
+commit tokens within 0.11 µs. Of 212 intervals missing a single refresh,
+117 had one buffer at each commit and a unique intervening Vulkan present.
+In those 117 the median gap from the previous present's return to the
+next acquire's entry was 14.693 ms. The acquire itself took 0.048 ms and
+the work from acquire return to present entry took 0.297 ms. For 1,140
+matched one-refresh intervals the corresponding medians were 7.789,
+0.041 and 0.280 ms.
+
 ## Repeating the display measurement
 
 Build the input fixture with a JDK and Android SDK, then install it on the test phone.

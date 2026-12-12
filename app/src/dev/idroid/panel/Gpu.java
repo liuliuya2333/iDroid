@@ -91,7 +91,7 @@ final class Gpu {
      * server compositing on the CPU (`--gpu-not backboardd`; the translator refuses the
      * two-plane blends it composites with).
      */
-    static List<String> start(Context c, File home, PhoneDisplay display) {
+    static List<String> start(Context c, File home, PhoneDisplay display, List<String> extra) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
         if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
@@ -107,6 +107,7 @@ final class Gpu {
                 if (!hasMacBundle) return Collections.emptyList();
             }
             log.delete();
+            int refresh = bootRefreshRate(c, extra);
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
@@ -119,6 +120,7 @@ final class Gpu {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
+                Collections.addAll(cmd, "--env", "REIMS_VGPU_WINDOW_REFRESH_RATE=" + refresh);
                 cmd.addAll(Kernel.lines(new File(home, "gpu-host.args")));
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the
@@ -141,7 +143,7 @@ final class Gpu {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
                             + (small ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
-                    List<String> o = options(c, home);
+                    List<String> o = options(c, home, refresh);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
@@ -364,7 +366,7 @@ final class Gpu {
     }
 
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
-    private static List<String> options(Context c, File home) {
+    private static List<String> options(Context c, File home, int refresh) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
@@ -382,7 +384,12 @@ final class Gpu {
         Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // iOS draws as often as this screen refreshes, up to the rate the system allows.
+        Collections.addAll(o, "--refresh", String.valueOf(refresh));
+        return o;
+    }
+
+    private static int bootRefreshRate(Context c, List<String> extra) {
+        // iOS and the GPU's virtual display share one clock rate for this boot.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
         // Sampled at boot, this fixes the guest's beat for the session: kernel/main.cpp
@@ -392,9 +399,16 @@ final class Gpu {
         // PanelView caps only its own window and layer requests at 60 Hz while saver
         // is on, and lets them back to the guest's rate when saver goes off. While
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
-        float allowed = allowedRate(c, false);
-        if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
-        return o;
+        int refresh = Math.round(allowedRate(c, false));
+        if (refresh < 10 || refresh > 240) refresh = 60;
+        for (int i = 0; i + 1 < extra.size(); i++) {
+            if (!"--refresh".equals(extra.get(i))) continue;
+            try {
+                int override = Integer.parseInt(extra.get(++i));
+                if (override >= 10 && override <= 240) refresh = override;
+            } catch (NumberFormatException ignored) {}
+        }
+        return refresh;
     }
 
     /**
