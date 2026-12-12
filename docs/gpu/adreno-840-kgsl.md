@@ -881,6 +881,25 @@ The preceding clock's one-minute first-page run reached 106.01 FPS,
 P99 24.94 ms. The clock correction improved acknowledgement latency
 without a measurable first-page throughput gain in this comparison.
 
+A 600.011-second first-page drag delivered 71,999 MOVE events from
+the fixture. The SurfaceFlinger history lost overlap from before DOWN
+through the first 82.8 ms. Excluding the first second leaves 62,496
+presents in 599.011 continuously covered seconds (104.33 FPS). P95
+was 16.63 ms, P99 33.26 ms and P99.9 41.58 ms. The slowest full second
+had 85 frames. The battery warmed from 37.8 to 40.8 °C during the gesture.
+There were six intervals over 45 ms. Two reached 133.02 and 124.73 ms,
+at 127.50 and 330.51 seconds after DOWN. The corresponding buffer-ready
+gaps were 134.14 and 125.88 ms. Across the host's 670 display reports
+spanning this session there were zero dropped buffers and zero waits
+for their release. The earlier ten-minute build measured 102.93 FPS
+with a 58.24 ms maximum, at 40.9–43.0 °C.
+
+In separate recordings of taps on Settings, Clock and Calendar, the
+first changed frame in the icon region was 69.69, 65.41 and 61.23 ms
+after the start of DOWN injection. The first changed page-body frames
+were at 310.17, 239.30 and 219.13 ms. These are sampled video frames,
+so the onset of the change lies between two recorded frames.
+
 In an earlier trace, 1,511 actual panel presents matched SurfaceFlinger
 commit tokens within 0.11 µs. Of 212 intervals missing a single refresh,
 117 had one buffer at each commit and a unique intervening Vulkan present.
@@ -889,6 +908,52 @@ next acquire's entry was 14.693 ms. The acquire itself took 0.048 ms and
 the work from acquire return to present entry took 0.297 ms. For 1,140
 matched one-refresh intervals the corresponding medians were 7.789,
 0.041 and 0.280 ms.
+
+### CPU work before the compositor submits a frame
+
+A 17-second first-page drag produced 1,819 panel presents. Of 3,295
+on-CPU samples on the busiest backboardd thread between the first and
+last present, 1,511 landed in QuartzCore. Another 929 unwound from the
+same platform routine through the open-source driver's
+`RgfxMemoryShadow::syncIn`, `rgfxShadowsSyncIn` and Metal command-buffer
+commit. This path compares the application's writable buffer with the
+last agreed copy. A command that only reads the buffer still needs to
+observe writes the CPU made since its previous use.
+
+Grouping samples between consecutive SurfaceFlinger buffer-ready times
+shows how this work overlaps missed refreshes. Group each pair by the
+interval between its actual presents. The counts below are samples per
+100 intervals on that thread. Work for adjacent frames can overlap.
+
+| Display interval | Count | QuartzCore leaf | Shadow sync on stack |
+| --- | ---: | ---: | ---: |
+| One refresh | 1,635 | 76.5 | 48.2 |
+| Two refreshes | 159 | 136.5 | 79.9 |
+| Three or more | 24 | 175.0 | 83.3 |
+
+For each QuartzCore leaf, count how often the most repeated QuartzCore
+function appears in its stack. The median count was 21, 21 and 18 in
+the three groups. The two-refresh intervals spent more samples per frame
+in these traversals at a similar recursion depth.
+
+An instrumented guest sampled 2,557 syncs, covering 338 MiB of buffer
+comparisons. The 288 and 96 KiB buffer sizes accounted for 40.75 of
+43.73 ms spent in those sampled syncs. Two replacement paths were
+tested against the existing comparison:
+
+* A vectorized page comparison reached 106.68 FPS on the first page.
+  Repeated production controls reached 105.25 and 105.08 FPS. All
+  three had a 24.93 ms P99.
+* A prototype asked ikernel which private pages had been written since
+  the last comparison. Checking each buffer separately reached 91.00
+  FPS. Batching checks per command buffer passed an independent byte
+  comparison on 71,681 reported-clean buffers with zero mismatches.
+  Four 30-second drags, all starting on the same page in one guest
+  session, reached 84.55 / 107.37 / 104.69 / 83.51 FPS with batching
+  off / on / off / on. P99 was 33.24 / 24.94 / 24.94 / 33.25 ms.
+  In the two slower runs, 836 of 914 and 794 of 883 missed intervals
+  already had at least 12.5 ms between the two buffers becoming ready.
+  Neither prototype produced a repeatable improvement in frame pacing.
 
 ## Repeating the display measurement
 
