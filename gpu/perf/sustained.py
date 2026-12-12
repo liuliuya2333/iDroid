@@ -23,7 +23,9 @@ def summary(record, hz):
     intervals = [(b - a) / 1e6 for a, b in zip(frames, frames[1:])]
     quantiles = statistics.quantiles(intervals, n=1000, method="inclusive") if len(intervals) > 1 else intervals * 999
     period = 1000 / hz
-    missed = sum(max(0, int(ms / period + 0.5) - 1) for ms in intervals)
+    missed = [max(0, int(ms / period + 0.5) - 1) for ms in intervals]
+    single_miss = missed.count(1)
+    on_time = missed.count(0)
     seconds = (end - start) / 1e9
     per_second = [0] * ((end - start) // 1_000_000_000)
     for t in frames:
@@ -34,16 +36,32 @@ def summary(record, hz):
                 fps=round(len(frames) / seconds, 2), median_ms=round(statistics.median(intervals), 2),
                 p95_ms=round(quantiles[949], 2), p99_ms=round(quantiles[989], 2),
                 p99_9_ms=round(quantiles[998], 2), max_ms=round(max(intervals), 2),
-                estimated_missed_refreshes=missed, gaps_over_100ms=sum(ms > 100 for ms in intervals),
+                estimated_missed_refreshes=sum(missed), gaps_over_100ms=sum(ms > 100 for ms in intervals),
                 worst_full_second_frames=min(per_second, default=None),
                 first_present_after_down_ms=round((frames[0] - start) / 1e6, 2),
                 last_present_before_up_ms=round((end - frames[-1]) / 1e6, 2),
                 battery_c=record.get("battery_c"), capture_gaps=record.get("capture_gaps"),
                 target_hz=hz, inset_percent=record.get("inset_percent", 0))
+    cadence = dict(no_estimated_miss=on_time, missed_one_refresh=single_miss,
+                   missed_multiple_refreshes=len(missed) - on_time - single_miss)
+    result["present_intervals"] = cadence
     if "ready_ns" in record:
         ready = record["ready_ns"]
         if len(ready) != len(frames):
             raise ValueError("ready times do not match the presented frame records")
+        paired = late_ready = 0
+        for i, slots in enumerate(missed):
+            if not slots:
+                continue
+            a, b = ready[i], ready[i + 1]
+            if a is None or b is None or not (0 < a <= frames[i] and a <= b <= frames[i + 1]):
+                continue
+            paired += 1
+            # Use the same nearest-refresh cutoff for both stages. Readiness
+            # and presentation can each vary within a refresh period.
+            if (b - a) * hz >= 1_500_000_000:
+                late_ready += 1
+        cadence.update(missed_with_ready_pair=paired, ready_gap_at_least_1_5_periods=late_ready)
         ages = [(present - t) / 1e6 for present, t in zip(frames, ready) if t is not None and 0 < t <= present]
         result["ready_to_present_ms"] = {"frames": len(ages)}
         if ages:
