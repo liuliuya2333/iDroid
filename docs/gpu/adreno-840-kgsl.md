@@ -707,6 +707,89 @@ codesign -s - build/guest/widget-list-visibility
 IDROID_TARGET=app scripts/run.sh /usr/local/bin/widget-list-visibility
 ```
 
+### Rebuilding widgets outside the window
+
+A 16-second first-page drag traced native cell visibility requests and
+the icon identities configured inside each call. The same 390-point-wide
+list requested 30 prefetched grid cells with zero visible cells. The list
+was horizontally outside the window. On twelve such requests the setter
+configured the same five widget icons, taking 502.7 ms in total and
+60.26 ms at its slowest. Each request followed a native mode-2 clear.
+These are inclusive setter times in the diagnostic build.
+
+In a separate iOS Simulator fixture, mode 2 with nil arguments returned two
+non-nil empty index sets and removed every displayed icon view in all
+24 combinations of content state, page position and prior icon population.
+The guest bundle learns those answers independently on each real list after
+a native clear. While a clear is pending outside the content margin, a
+getter can then return its requested state. A later prefetch can supersede
+the clear before the guest removes the views. The timeout remains 150 ms.
+An unrecognized readback takes the native path.
+
+In three 22-second first-page drags in one SpringBoard process, switching
+this readback off/on/off produced the following SurfaceFlinger results.
+The enabled run served 324 reads of the pending clear. A newer request
+replaced it 14 times before delivery.
+
+| Clear readback | FPS | P99 | Maximum | Intervals over 45 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 101.82 | 33.26 ms | 49.89 ms | 11 |
+| On | 105.09 | 24.95 ms | 41.58 ms | 0 |
+| Off again | 102.70 | 33.26 ms | 66.52 ms | 13 |
+
+An independent experiment admitted one more prefetched index per display
+callback while the entire list was outside the window. Its off/on/off
+runs reached 101.14 / 103.22 / 100.57 FPS, with 12 / 0 / 14 intervals
+over 45 ms. The enabled run spent 977 ms across 492 incremental updates.
+The packaged implementation uses the per-list clear readback.
+
+On the packaged build, a 120.008-second first-page drag displayed 12,692
+frames (105.76 FPS, P99 24.95 ms, maximum 41.58 ms). The slowest full
+second contained 89 presents. A 60-second icon-page drag reached 108.73 FPS
+(P99 33.27 ms, maximum 49.90 ms) and a 60-second Settings scroll reached
+113.94 FPS (P99 16.64 ms, maximum 33.26 ms). The three runs had zero,
+four and zero intervals above 45 ms. All panel histories retained overlap,
+and the guest stayed at 1170 × 2532. The full Today view matched the
+reference. At four fixed drag positions, the mean per-channel difference
+in the page region was at most 0.13 out of 255.
+
+In the two-minute first-page run, 1,236 intervals missed one refresh and
+203 missed multiple refreshes, using the nearest multiple of the 120 Hz
+target period. All 1,439 of those intervals had two usable buffer-ready
+timestamps. For 968, the ready timestamps were already at least 12.5 ms
+apart. A separate 16-second CPU profile found list visibility setters in
+146 of 559 main-thread samples during 12.5–21 ms intervals around the
+return to the starting edge, versus 28 of 411 during intervals below
+12.5 ms at that edge. The profiled run captured 9,102 SpringBoard CPU samples
+without loss and averaged 81.58 displayed FPS with sampling active.
+
+The subsequent uninterrupted 600.009-second first-page drag displayed
+61,758 frames. SpringBoard kept its PID, all adjacent ready times were
+available, and the display histories retained overlap.
+
+| Ten-minute first-page drag | FPS | P99 | P99.9 | Maximum | Intervals over 45 / 75 / 100 ms | Slowest full second |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous packaged build | 100.46 | 41.58 ms | 66.55 ms | 149.70 ms | 448 / 4 / 1 | 81 frames |
+| Per-list clear readback | 102.93 | 33.28 ms | 49.92 ms | 58.24 ms | 148 / 0 / 0 | 80 frames |
+
+The battery warmed from 40.9 to 43.0 °C in the newer run, compared with
+39.2 to 42.0 °C previously. The first full minute averaged 104.37 FPS and
+the last averaged 101.68 FPS. Of 7,688 intervals that missed a refresh,
+5,861 also had at least 12.5 ms between ready buffers.
+
+After the long drag, individual taps on Settings, Clock and Calendar
+first changed the recorded icon region at 46.92, 67.28 and 57.27 ms
+after DOWN injection began. The preceding video frames were at 9.94,
+29.57 and 20.31 ms. The page body first changed at 262.94, 283.07 and
+256.15 ms, respectively. Calendar displayed its location permission sheet.
+
+In a subsequent 16-second trace of native visibility transitions, the
+widget list activated eleven times with 10.3 points of the page inside
+the window. These activations took 268.64 ms cumulatively. The eleven
+returns to hidden, at zero visible width, took another 356.45 ms.
+The layout's outer inset was 28 points. The finger was tracking during
+each call.
+
 ### Guest framebuffer timing during page transitions
 
 On this guest, backboardd called `IOMobileFramebufferSwapSetTimestamps`.
@@ -779,6 +862,11 @@ For each actual present it also saves the frame-ready timestamp when SurfaceFlin
 provides a unique one. The replay reports the median, P95 and maximum time from
 ready to present and the number of frames with usable pairs. An older capture
 can still be replayed.
+The `present_intervals` counts use the requested refresh rate. For intervals
+spanning at least 1.5 target periods, the replay also counts how many have
+ordered ready timestamps on both buffers and how many ready pairs span at
+least 1.5 periods. A ready timestamp can include work on both sides of the
+guest-to-host graphics interface.
 The first present after DOWN can contain a picture already in flight. Measuring
 touch-to-visible-motion requires identifying the first frame showing the response.
 Compare at similar temperatures and repeat the gesture for ten minutes after warm-up
