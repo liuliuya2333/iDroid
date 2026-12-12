@@ -4,6 +4,8 @@
 
 import argparse
 from bisect import bisect_right
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -42,6 +44,8 @@ def summary(record, hz):
                 last_present_before_up_ms=round((end - frames[-1]) / 1e6, 2),
                 battery_c=record.get("battery_c"), capture_gaps=record.get("capture_gaps"),
                 target_hz=hz, inset_percent=record.get("inset_percent", 0))
+    if "start_screen" in record:
+        result["start_screen"] = record["start_screen"]
     cadence = dict(no_estimated_miss=on_time, missed_one_refresh=single_miss,
                    missed_multiple_refreshes=len(missed) - on_time - single_miss)
     result["present_intervals"] = cadence
@@ -208,6 +212,26 @@ def framebuffer_clock(record, path):
     return result
 
 
+def check_start_screen(reference, screenshot):
+    from PIL import Image, ImageChops, ImageStat
+
+    def thumbnail(data):
+        with Image.open(io.BytesIO(data)) as image:
+            w, h = image.size
+            # Compare the page content without the status bar or bottom gesture area.
+            crop = image.crop((w // 24, h // 12, w - w // 24, h - h // 12))
+            return w / h, crop.convert("RGB").resize((64, 96), Image.Resampling.BOX)
+
+    expected_aspect, expected = thumbnail(reference)
+    aspect, actual = thumbnail(screenshot)
+    if abs(aspect / expected_aspect - 1) > 0.01:
+        raise ValueError("starting display aspect ratio differs from the reference")
+    delta = statistics.mean(ImageStat.Stat(ImageChops.difference(expected, actual)).mean)
+    if delta > 12:
+        raise ValueError(f"starting screen differs from the reference (mean RGB difference {delta:.2f}/255)")
+    return dict(reference_sha256=hashlib.sha256(reference).hexdigest(), mean_rgb_delta=round(delta, 3))
+
+
 def capture(args):
     adb = [args.adb] + (["-s", args.serial] if args.serial else [])
 
@@ -255,6 +279,13 @@ def capture(args):
             timestamps.update(current)
         sampled = True
 
+    start_screen = None
+    if args.start_screen:
+        display = ["-d", str(args.screen_id)] if args.screen_id is not None else []
+        reference = args.start_screen.read_bytes()
+        screenshot = subprocess.check_output([*adb, "exec-out", "screencap", *display, "-p"], timeout=12)
+        start_screen = check_start_screen(reference, screenshot)
+        check_focus()
     before = temperature()
     sample()
     command = (f"am instrument -w -r -e seconds {args.seconds} -e axis {args.axis} -e insetPercent {args.inset_percent} "
@@ -290,12 +321,15 @@ def capture(args):
         raise ValueError("installed framebench did not apply the requested inset")
     start, end = int(fields["startNs"]), int(fields["endNs"])
     frames = sorted(t for t in timestamps if start <= t <= end)
-    return dict(start_ns=start, end_ns=end, moves=int(fields["moves"]), axis=args.axis, layer=layer,
-                down_event_ns=int(fields["downEventNs"]) if "downEventNs" in fields else None,
-                up_event_ns=int(fields["upEventNs"]) if "upEventNs" in fields else None,
-                display_size=[int(width), int(height)], inset_percent=args.inset_percent, battery_c=[before, temperature()],
-                refresh_periods_ns=sorted(periods), timestamps_ns=frames, ready_ns=[ready_times.get(t) for t in frames],
-                capture_gaps=[g for g in gaps if g[1] >= start and g[0] <= end])
+    record = dict(start_ns=start, end_ns=end, moves=int(fields["moves"]), axis=args.axis, layer=layer,
+                  down_event_ns=int(fields["downEventNs"]) if "downEventNs" in fields else None,
+                  up_event_ns=int(fields["upEventNs"]) if "upEventNs" in fields else None,
+                  display_size=[int(width), int(height)], inset_percent=args.inset_percent, battery_c=[before, temperature()],
+                  refresh_periods_ns=sorted(periods), timestamps_ns=frames, ready_ns=[ready_times.get(t) for t in frames],
+                  capture_gaps=[g for g in gaps if g[1] >= start and g[0] <= end])
+    if start_screen is not None:
+        record["start_screen"] = start_screen
+    return record
 
 
 def main():
@@ -311,6 +345,8 @@ def main():
     parser.add_argument("--package", default="dev.idroid.panel")
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     parser.add_argument("--adb", default="adb")
+    parser.add_argument("--start-screen", type=Path, help="compare the visible page with this reference PNG before injecting input (requires Pillow)")
+    parser.add_argument("--screen-id", type=int, help="physical display ID for the starting screenshot on a multi-display device")
     parser.add_argument("--swap-log", type=Path, help="correlate this run's ikernel --log frames output")
     parser.add_argument("--swap-clock-log", type=Path, help="correlate the same gesture's --log swapclock output")
     args = parser.parse_args()
@@ -318,6 +354,10 @@ def main():
         parser.error("duration and target refresh must be positive")
     if not 0 <= args.inset_percent <= 20:
         parser.error("inset must be between 0 and 20 percent")
+    if args.replay and args.start_screen:
+        parser.error("--start-screen requires a new capture")
+    if args.screen_id is not None and not args.start_screen:
+        parser.error("--screen-id requires --start-screen")
     record = json.loads(args.replay.read_text()) if args.replay else capture(args)
     if args.output:
         args.output.write_text(json.dumps(record))

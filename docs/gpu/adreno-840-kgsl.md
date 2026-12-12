@@ -790,6 +790,34 @@ returns to hidden, at zero visible width, took another 356.45 ms.
 The layout's outer inset was 28 points. The finger was tracking during
 each call.
 
+Of the ten-minute run's 148 intervals above 45 ms, 140 had their midpoint
+100–150 ms after the finger returned to its starting position in the
+1.4-second cycle. All 148 together accounted for 763 of 10,366 estimated
+missed refreshes. Another 6,320 intervals missed exactly one refresh.
+In 2,022 of those, the next buffer's ready timestamp preceded or equaled
+the previous buffer's actual present timestamp. The compositor's latch
+deadline and the time it received the transaction are separate events.
+
+A switchable guest bundle tested using half the layout's actual edge inset
+for page activation. Three 14-second drags began on the same first Home
+Screen, checked against a screenshot before each DOWN. With the option
+on/off/on, the panel displayed 108.63 / 105.82 / 107.08 FPS. In the off run
+the widget page activated nine times (177.06 ms in total) and hid nine
+times (212.67 ms). Neither transition occurred in the two on runs.
+In a separate first-page trace the native transitions overlapped ten of
+ten buffer-ready intervals whose corresponding presents were more than
+29.17 ms apart. Five also overlapped the longest period without a guest
+SwapEnd inside that ready interval by at least 1 ms.
+
+Two builds without tracing then ran the same first-page gesture for one
+minute each. The existing policy reached 106.01 FPS and the inset candidate
+105.79 FPS. Both had a 24.94 ms P99 and zero intervals above 45 ms. Battery
+temperatures were 37.0–37.1 °C and 38.3–38.0 °C respectively. The build
+keeps the 10-point cap. Eleven fixed drag offsets were also captured on
+each build. The page did not always occupy the same position for the same
+injected offset. At two matched positions the leftmost 100 pixels of the
+page region were identical across builds.
+
 ### Guest framebuffer timing during page transitions
 
 On this guest, backboardd called `IOMobileFramebufferSwapSetTimestamps`.
@@ -816,8 +844,9 @@ page's two displayed intervals above 100 ms were 182.95 and 133.05 ms,
 with buffer-ready gaps of 182.90 and 134.36 ms. The longest interval
 on the icon page was 66.53 ms. Both panel histories retained overlap.
 
-Record the same gesture with `--log swapclock --only backboardd` and replay
-the saved panel history against the kernel log:
+Record the same gesture with `--log swapclock --only backboardd,SpringBoard`
+and replay the saved panel history against the kernel log. Including
+SpringBoard lets it receive the same `--guest-env` settings as the control.
 
 ```sh
 python3 gpu/perf/sustained.py --replay home.json --swap-clock-log ikernel.log
@@ -838,6 +867,20 @@ python3 gpu/perf/sustained.py --package dev.idroid.perf --axis horizontal --seco
 python3 gpu/perf/sustained.py --package dev.idroid.perf --axis horizontal --inset-percent 15 --seconds 24 --output inset.json
 python3 gpu/perf/sustained.py --package dev.idroid.perf --axis vertical --seconds 120 --output settings.json
 python3 gpu/perf/sustained.py --replay home.json
+```
+
+For repeated runs, save a reference PNG of the intended page before the
+first gesture. Releasing a horizontal drag can leave Today or the icon
+page visible while the Android package still has focus. With Pillow
+installed, `--start-screen home.png` compares the central page region
+before injecting input and records the reference hash and mean RGB
+difference. The comparison allows a mean difference of 12/255. On a
+multi-display phone, use the same physical display ID for both screenshots.
+
+```sh
+adb exec-out screencap -d "$DISPLAY_ID" -p > home.png
+python3 gpu/perf/sustained.py --package dev.idroid.perf --start-screen home.png \
+    --screen-id "$DISPLAY_ID" --seconds 120 --output home.json
 ```
 
 For a run with ikernel frame logging, pass its log with
