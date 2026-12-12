@@ -618,9 +618,36 @@ spent a cumulative 419 ms in the original cell setter. The list itself
 exposed only 2.33–7.67 points when entering the transition, inside a
 28-point outer layout margin.
 
+The packaged implementation with the image cache and visibility option
+enabled sustained 58,815 actual presents in 600.005 seconds on the first
+page (98.02 FPS, P99 24.96 ms, maximum 124.79 ms). Six intervals exceeded
+100 ms, all after the sixth minute, and each had a buffer-ready gap over
+100 ms. The previous ten-minute run with the image cache alone recorded
+98.49 FPS and 201 such stalls. The new run's battery temperature rose
+from 40.7 to 42.7 °C. SurfaceFlinger retained the complete display history.
+The same package's two-minute Settings scroll reached 113.79 FPS, P99
+16.64 ms and maximum 24.96 ms.
+
+The same opt-in also coalesces complete cell visibility requests while the
+finger exposes only the outer margin. In indexed mode, the list can read
+back its last supplied non-nil index sets before the views are constructed.
+The bundle snapshots mutable index sets. An unknown request, or a read
+whose answer the guest derives from a nil argument, delivers pending work
+before invoking the native method. Replacing a request keeps its original
+150 ms deadline. All pending pages share one display callback.
+
+In three 48-second runs in one SpringBoard process, coalescing off/on/off
+gave 97.49 / 101.09 / 95.08 FPS. The longest intervals were 133.10 /
+58.24 / 141.42 ms, with 31 / 0 / 32 intervals over 100 ms. In another
+three 24-second runs, enabling indexed readback reduced cell setter
+requests from 27,636 to 16,521 and back to 30,066 when disabled again.
+The original setters took 1,654 / 770 / 1,682 ms in total. These were
+switchable diagnostic builds.
+
 The standalone guest regression exercises cancellation and delivery when
 the list enters the viewport, tracking ends, the timeout expires, or a
-pending list is released. Build on a Mac and run against the guest:
+pending list is released. It checks mutable index sets, native readback
+and reentry while applying requests. Build on a Mac and run against the guest:
 
 ```sh
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fno-objc-arc \

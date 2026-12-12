@@ -14,6 +14,8 @@
 // on iPhone14,7. Its SBHStringFromContentVisibility and SBHContentVisibilityIsVisible
 // identify these two states. Forward all other states in their original order.
 enum { Hidden = 2, VisibleInTransition = 3 };
+enum { IndexedCells = 1, AllCells = 2 };
+static const uint64_t maxDelayNS = 150000000;
 static void (*setVisibility)(UIView *, SEL, NSUInteger);
 static NSUInteger (*visibility)(UIView *, SEL);
 static UIEdgeInsets (*listInsets)(UIView *, SEL, NSInteger);
@@ -22,6 +24,28 @@ static Class screenClass, scrollClass, linkClass;
 static BOOL (*voiceOverRunning)(void), (*switchControlRunning)(void);
 static NSMapTable<UIView *, NSNumber *> *deadlines;
 static CADisplayLink *displayLink;
+
+// Each indexed request describes the whole desired set. The guest also uses
+// mode 2 with no index arguments. Keep a copy because callers can reuse them.
+@interface IDroidListCells : NSObject {
+@public
+    NSInteger mode;
+    NSIndexSet *visible, *prefetched;
+    uint64_t deadline;
+}
+@end
+@implementation IDroidListCells
+- (void)dealloc {
+    [visible release];
+    [prefetched release];
+    [super dealloc];
+}
+@end
+static NSMapTable<UIView *, IDroidListCells *> *cellUpdates;
+static SEL cellSetter;
+static void (*setCells)(UIView *, SEL, NSInteger, NSIndexSet *, NSIndexSet *);
+static NSInteger (*cellMode)(UIView *, SEL);
+static NSIndexSet *(*visibleIndexes)(UIView *, SEL), *(*prefetchedIndexes)(UIView *, SEL);
 
 static uint64_t monotonicNS(void) {
     struct timespec ts;
@@ -56,14 +80,32 @@ static BOOL onlyGutterExposed(UIView *list) {
     return NO;
 }
 
-static void stopWatching(void) {
+static void stopWatchingIfIdle(void) {
+    if (!displayLink || deadlines.keyEnumerator.nextObject || cellUpdates.keyEnumerator.nextObject) return;
+    // NSMapTable can still include a dead weak key in its count.
+    [deadlines removeAllObjects];
+    [cellUpdates removeAllObjects];
     [displayLink invalidate];
     [displayLink release];
     displayLink = nil;
 }
 
+static BOOL hasRoom(NSMapTable *map) {
+    return map.count < 4 || map.keyEnumerator.allObjects.count < 4;
+}
+
+static void publishCells(UIView *list) {
+    IDroidListCells *update = [[cellUpdates objectForKey:list] retain];
+    if (!update) return;
+    // The setter reads the old, materialized state while applying the new one.
+    [cellUpdates removeObjectForKey:list];
+    setCells(list, cellSetter, update->mode, update->visible, update->prefetched);
+    [update release];
+}
+
 static void publishTransition(UIView *list) {
     [deadlines removeObjectForKey:list];
+    publishCells(list);
     setVisibility(list, setSelector, VisibleInTransition);
 }
 
@@ -77,15 +119,91 @@ static void publishTransition(UIView *list) {
     // A list or its window can disappear while the finger is down. Keep lists
     // weak and take a snapshot because invoking the setter may reenter this hook.
     NSArray *lists = deadlines.keyEnumerator.allObjects;
+    NSArray *cells = cellUpdates.keyEnumerator.allObjects;
     uint64_t now = monotonicNS();
+    for (UIView *list in cells) {
+        IDroidListCells *update = [cellUpdates objectForKey:list];
+        if (update && (now >= update->deadline || !onlyGutterExposed(list))) publishCells(list);
+    }
     for (UIView *list in lists) {
         NSNumber *deadline = [deadlines objectForKey:list];
         if (deadline && (now >= deadline.unsignedLongLongValue || !onlyGutterExposed(list)))
             publishTransition(list);
     }
-    if (!lists.count || !deadlines.count) stopWatching();
+    stopWatchingIfIdle();
 }
 @end
+
+static BOOL watch(UIView *list) {
+    if (!displayLink) {
+        displayLink = [[linkClass displayLinkWithTarget:IDroidListVisibility.class
+                                              selector:@selector(refresh:)] retain];
+        displayLink.preferredFramesPerSecond = list.window.screen.maximumFramesPerSecond;
+        [displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    return displayLink != nil;
+}
+
+// During prefetch the list reads its requested state back. On this firmware
+// indexed mode and both supplied, non-nil index sets read back unchanged.
+// A nil argument can read back as an empty set. Materialize that request
+// before calling the native getter, which owns its derived answer.
+static IDroidListCells *requestedCells(UIView *list) {
+    if (![NSThread isMainThread]) return nil;
+    return [cellUpdates objectForKey:list];
+}
+
+static NSInteger requestedCellMode(UIView *list, SEL sel) {
+    IDroidListCells *update = requestedCells(list);
+    if (update && update->mode == IndexedCells) return update->mode;
+    if (update) publishCells(list);
+    return cellMode(list, sel);
+}
+static NSIndexSet *requestedVisibleIndexes(UIView *list, SEL sel) {
+    IDroidListCells *update = requestedCells(list);
+    if (update && update->mode == IndexedCells && update->visible) return [[update->visible retain] autorelease];
+    if (update) publishCells(list);
+    return visibleIndexes(list, sel);
+}
+static NSIndexSet *requestedPrefetchedIndexes(UIView *list, SEL sel) {
+    IDroidListCells *update = requestedCells(list);
+    if (update && update->mode == IndexedCells && update->prefetched) return [[update->prefetched retain] autorelease];
+    if (update) publishCells(list);
+    return prefetchedIndexes(list, sel);
+}
+
+static void requestCells(UIView *list, SEL sel, NSInteger mode, NSIndexSet *visible, NSIndexSet *prefetched) {
+    if (![NSThread isMainThread]) {
+        setCells(list, sel, mode, visible, prefetched);
+        return;
+    }
+    IDroidListCells *update = [cellUpdates objectForKey:list];
+    BOOL complete = (mode == AllCells && !visible && !prefetched) ||
+                    (mode == IndexedCells && (!visible || [visible isKindOfClass:NSIndexSet.class]) &&
+                     (!prefetched || [prefetched isKindOfClass:NSIndexSet.class]));
+    if (complete && (update || hasRoom(cellUpdates)) && onlyGutterExposed(list) && watch(list)) {
+        uint64_t now = monotonicNS();
+        if (!update) {
+            update = [[[IDroidListCells alloc] init] autorelease];
+            update->deadline = now + maxDelayNS;
+            [cellUpdates setObject:update forKey:list];
+        }
+        NSIndexSet *a = [visible copy], *b = [prefetched copy];
+        [update->visible release];
+        [update->prefetched release];
+        update->visible = a;
+        update->prefetched = b;
+        update->mode = mode;
+        if (now >= update->deadline) publishCells(list);
+        return;
+    }
+    if (update) {
+        if (complete) [cellUpdates removeObjectForKey:list];  // superseded by this complete request
+        else publishCells(list);
+        stopWatchingIfIdle();
+    }
+    setCells(list, sel, mode, visible, prefetched);
+}
 
 static void requestVisibility(UIView *list, SEL selector, NSUInteger mode) {
     if (![NSThread isMainThread]) {
@@ -101,21 +219,24 @@ static void requestVisibility(UIView *list, SEL selector, NSUInteger mode) {
                 onlyGutterExposed(list)) return;
             publishTransition(list);
         }
-        if (!deadlines.count) stopWatching();
+        stopWatchingIfIdle();
         if (mode == VisibleInTransition) return;
     }
-    if (mode == VisibleInTransition && deadlines.count < 4 &&
-        visibility(list, getSelector) == Hidden && onlyGutterExposed(list)) {
-        [deadlines setObject:@(monotonicNS() + 150000000) forKey:list];
-        if (!displayLink) {
-            displayLink = [[linkClass displayLinkWithTarget:IDroidListVisibility.class
-                                                  selector:@selector(refresh:)] retain];
-            displayLink.preferredFramesPerSecond = list.window.screen.maximumFramesPerSecond;
-            [displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-        }
+    if (mode == VisibleInTransition && hasRoom(deadlines) &&
+        visibility(list, getSelector) == Hidden && onlyGutterExposed(list) && watch(list)) {
+        [deadlines setObject:@(monotonicNS() + maxDelayNS) forKey:list];
         return;
     }
+    if (mode != Hidden && [cellUpdates objectForKey:list] &&
+        (mode != VisibleInTransition || !onlyGutterExposed(list))) publishCells(list);
     setVisibility(list, selector, mode);
+}
+
+static IMP replaceOnList(Class cls, Method method, IMP replacement) {
+    IMP original = method_getImplementation(method);
+    if (!class_addMethod(cls, method_getName(method), replacement, method_getTypeEncoding(method)))
+        method_setImplementation(method, replacement);
+    return original;
 }
 
 __attribute__((constructor)) static void configureListVisibility(void) {
@@ -146,9 +267,23 @@ __attribute__((constructor)) static void configureListVisibility(void) {
         listInsets = (void *)method_getImplementation(layout);
         visibility = (void *)method_getImplementation(getter);
         deadlines = [[NSMapTable weakToStrongObjectsMapTable] retain];
-        setVisibility = (void *)method_getImplementation(setter);
         // If another firmware inherits this method, override only the list class.
-        if (!class_addMethod(cls, setSelector, (IMP)requestVisibility, method_getTypeEncoding(setter)))
-            method_setImplementation(setter, (IMP)requestVisibility);
+        setVisibility = (void *)replaceOnList(cls, setter, (IMP)requestVisibility);
+
+        cellSetter = NSSelectorFromString(@"setCellVisibility:visibleGridCellIndexes:prefetchedGridCellIndexes:");
+        Method cells = class_getInstanceMethod(cls, cellSetter);
+        Method mode = class_getInstanceMethod(cls, NSSelectorFromString(@"cellVisibility"));
+        Method shown = class_getInstanceMethod(cls, NSSelectorFromString(@"visibleGridCellIndexes"));
+        Method prefetched = class_getInstanceMethod(cls, NSSelectorFromString(@"prefetchedGridCellIndexes"));
+        if (!cells || !mode || !shown || !prefetched ||
+            strcmp(method_getTypeEncoding(cells), "v40@0:8q16@24@32") ||
+            strcmp(method_getTypeEncoding(mode), "q16@0:8") ||
+            strcmp(method_getTypeEncoding(shown), "@16@0:8") ||
+            strcmp(method_getTypeEncoding(prefetched), "@16@0:8")) return;
+        cellUpdates = [[NSMapTable weakToStrongObjectsMapTable] retain];
+        cellMode = (void *)replaceOnList(cls, mode, (IMP)requestedCellMode);
+        visibleIndexes = (void *)replaceOnList(cls, shown, (IMP)requestedVisibleIndexes);
+        prefetchedIndexes = (void *)replaceOnList(cls, prefetched, (IMP)requestedPrefetchedIndexes);
+        setCells = (void *)replaceOnList(cls, cells, (IMP)requestCells);
     }
 }

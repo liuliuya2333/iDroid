@@ -23,6 +23,8 @@ static NSUInteger transitions[16], calls, invalidations;
 
 @interface TestList : NSObject {
 @public CGFloat x; NSUInteger state;
+    NSInteger cellsMode;
+    NSIndexSet *shown, *ahead;
 }
 @end
 static TestWindow *window;
@@ -35,6 +37,7 @@ static TestWindow *window;
 - (id)superview { return window; }
 - (CGRect)bounds { return CGRectMake(0, 0, 390, 965); }
 - (CGRect)convertRect:(CGRect)r toView:(id)view { return CGRectOffset(r, x, 0); }
+- (void)dealloc { [shown release]; [ahead release]; [super dealloc]; }
 @end
 
 @interface TestLink : NSObject
@@ -58,6 +61,67 @@ static void set(UIView *list, SEL ignored, NSUInteger mode) {
     ((TestList *)list)->state = mode;
 }
 static void request(TestList *list, NSUInteger mode) { requestVisibility((UIView *)list, setSelector, mode); }
+
+static NSUInteger cellCalls;
+static NSInteger getMode(UIView *list, SEL sel) { return ((TestList *)list)->cellsMode; }
+static NSIndexSet *getShown(UIView *list, SEL sel) { return ((TestList *)list)->shown; }
+static NSIndexSet *getAhead(UIView *list, SEL sel) { return ((TestList *)list)->ahead; }
+static void applyCells(UIView *page, SEL sel, NSInteger mode, NSIndexSet *visible, NSIndexSet *prefetched) {
+    TestList *list = (TestList *)page;
+    assert(![cellUpdates objectForKey:page]);
+    assert(requestedCellMode(page, NULL) == list->cellsMode);
+    ++cellCalls;
+    list->cellsMode = mode;
+    NSIndexSet *a = [visible copy], *b = [prefetched copy];
+    [list->shown release];
+    [list->ahead release];
+    list->shown = a;
+    list->ahead = b ? b : [NSIndexSet new];  // A derived value when the argument was nil.
+}
+
+static void checkCells(void) {
+    setCells = applyCells; cellMode = getMode;
+    visibleIndexes = getShown; prefetchedIndexes = getAhead;
+    cellUpdates = [[NSMapTable weakToStrongObjectsMapTable] retain];
+    TestList *list = [TestList new];
+    UIView *page = (UIView *)list;
+    NSMutableIndexSet *mutable = [NSMutableIndexSet indexSetWithIndex:2];
+    NSIndexSet *empty = [NSIndexSet indexSet], *five = [NSIndexSet indexSetWithIndex:5];
+    requestCells(page, NULL, IndexedCells, mutable, empty);
+    [mutable addIndex:7];
+    NSIndexSet *first = requestedVisibleIndexes(page, NULL);
+    assert(first.count == 1 && [first containsIndex:2] && !cellCalls);
+    requestCells(page, NULL, IndexedCells, five, empty);
+    assert(requestedCellMode(page, NULL) == IndexedCells && [requestedVisibleIndexes(page, NULL) isEqual:five]);
+    assert([requestedPrefetchedIndexes(page, NULL) isEqual:empty] && !cellCalls);
+    list->x = -350;
+    [IDroidListVisibility refresh:nil];
+    assert(cellCalls == 1 && [list->shown isEqual:five] && first.count == 1 && !displayLink);
+
+    list->x = -387;
+    requestCells(page, NULL, IndexedCells, five, nil);
+    assert(requestedPrefetchedIndexes(page, NULL) == list->ahead && list->ahead.count == 0 && cellCalls == 2);
+    requestCells(page, NULL, AllCells, nil, nil);
+    // A mode with derived indexes is materialized on the first read.
+    assert(requestedCellMode(page, NULL) == AllCells && cellCalls == 3);
+    requestCells(page, NULL, IndexedCells, five, empty);
+    requestCells(page, NULL, 7, empty, five);
+    assert(cellCalls == 5 && list->cellsMode == 7);
+
+    requestCells(page, NULL, IndexedCells, five, empty);
+    list->x = -350;
+    requestCells(page, NULL, IndexedCells, empty, five);
+    assert(cellCalls == 6 && !list->shown.count && [list->ahead isEqual:five] && !displayLink);
+    list->x = -387;
+    requestCells(page, NULL, IndexedCells, five, empty);
+    IDroidListCells *pending = [cellUpdates objectForKey:page];
+    assert(pending);
+    pending->deadline = 0;
+    [IDroidListVisibility refresh:nil];
+    assert(cellCalls == 7 && !cellUpdates.count && !displayLink);
+    [list release];
+    [cellUpdates release];
+}
 
 int main(void) {
     @autoreleasepool {
@@ -113,9 +177,10 @@ int main(void) {
         [list release];
         [IDroidListVisibility refresh:nil];
         assert(calls == 12 && !displayLink && invalidations == 6);
+        checkCells();
         [deadlines release];
         [window release];
-        puts("PASS list visibility cancellation, publication, expiry, accessibility and weak ownership");
+        puts("PASS list visibility, cell coalescing, index snapshots, native readback and weak ownership");
     }
     return 0;
 }
