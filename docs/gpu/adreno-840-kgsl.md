@@ -955,6 +955,31 @@ tested against the existing comparison:
   already had at least 12.5 ms between the two buffers becoming ready.
   Neither prototype produced a repeatable improvement in frame pacing.
 
+### A 141 ms Home Screen stall
+
+A separate 65-second instrumented first-page drag kept a rolling Perfetto
+scheduler trace and sampled the SpringBoard main thread's user stacks with
+frame pointers. A 141.31 ms interval started 1.52 s after DOWN. Both
+presents appeared together in one SurfaceFlinger history read and the
+completed gesture had continuous coverage. The corresponding buffer-ready
+interval was 142.98 ms. The trace covered that whole interval.
+
+The SpringBoard main thread ran for 50.08 ms, was runnable for 8.64 ms,
+and slept for 84.26 ms. The sleep time was spread over 100 scheduler
+slices, the longest 6.32 ms. Joining each sleep to the recorded waker
+of its next state associated 83.36 ms with other threads of the same
+SpringBoard process, outside interrupt context. Three of those threads
+accounted for 33.31, 30.62 and 13.72 ms. The busiest backboardd thread
+ran for 14.70 ms in the same window.
+
+Of 27 on-CPU main-thread samples between those ready timestamps, ten
+included the visible-cell update and eight included next-icon prefetch.
+The stacks overlap. These samples locate CPU work. The scheduling
+events identify the waking threads but do not identify the resource
+each sleep waited for. In seven separately traced 41–50 ms intervals,
+only four of 43 same-process wake edges had a user sample on the waker
+in the same running slice within 2 ms before the wake.
+
 ## Repeating the display measurement
 
 Build the input fixture with a JDK and Android SDK, then install it on the test phone.
