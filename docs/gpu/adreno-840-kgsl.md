@@ -644,6 +644,56 @@ requests from 27,636 to 16,521 and back to 30,066 when disabled again.
 The original setters took 1,654 / 770 / 1,682 ms in total. These were
 switchable diagnostic builds.
 
+With both changes packaged, the first page displayed 60,277 frames in
+600.004 seconds (100.46 FPS) while the fixture injected 71,997 moves. The
+slowest full second contained 81 presents. The single interval above
+100 ms occurred 218.65 seconds into the drag. It lasted 149.70 ms, and
+the two buffers became ready 151.90 ms apart. P99 increased from 24.96
+to 41.58 ms versus delaying the list transition alone. Intervals above
+45 ms numbered 453 with list deferral alone and 448 with cell coalescing.
+Their cumulative duration fell from 37.55 to 27.66 seconds, and intervals
+over 75 ms fell from 372 to four. The image-cache-only run had 420
+intervals over 75 ms.
+P95 was 16.64 ms and P99.9 was 66.55 ms on the latter. The battery
+warmed from 39.2 to 42.0 °C. The same SpringBoard process survived the
+whole run, with overlapping SurfaceFlinger histories. On the same APK,
+the two-minute Settings scroll measured 113.90 FPS, P99 16.63 ms and
+maximum 33.26 ms. The two-minute horizontal drag on the icon page
+displayed 12,965 frames (108.03 FPS, P99 33.27 ms, maximum 66.55 ms).
+All 586 SurfaceFlinger reads that advanced during that gesture reported
+an 8.33 ms refresh period.
+
+In three separate taps from the stationary Home Screen, the first recorded
+change at the Settings, Clock and Calendar icons came 63.89, 40.56 and
+73.12 ms after the fixture began injecting DOWN. The preceding video
+samples were at 26.15, 19.28 and 27.53 ms. Settings and Clock showed a
+change in the page body at 270.92 and 240.04 ms. Calendar opened its
+first-use permission sheet.
+
+The folder view also prefetches icons during its idle callback, which
+receives a Mach deadline. In one 24-second control, 22 prefetch calls
+individually exceeded 8.33 ms. Reserving the final 1.5 ms of the deadline
+while tracking affected 2,459 callbacks in another 24-second run. It
+reached 99.50 FPS between controls of 99.63 and 100.67 FPS.
+
+In a separate 36-second off/on/off test, returning no prefetched icon
+during the active folder's idle callback skipped 3,833 requests. Total
+time inside the original prefetch method was 2,467 / 80 / 2,862 ms.
+Displayed FPS was 99.50 / 80.56 / 79.54. The final control still showed
+the lower throughput after native prefetch resumed. The Today view
+matched the reference, and four fixed drag positions differed by less
+than 0.09 out of 255 per channel on average. The packaged build keeps
+the original idle deadline and prefetch result.
+
+Back on the packaged build, a separate 16-second Home Screen profile had
+15 intervals above 45 ms. Of 756 SpringBoard main-thread CPU samples
+inside those intervals, 487 included the visible-cell update and 423
+included its cell visibility setter. Only 143 included the folder's idle
+prefetch callback. These are inclusive stack counts and can overlap.
+The capture recorded 10,579 CPU samples across SpringBoard with zero
+samples lost. All 79 advancing panel reads during the gesture reported
+an 8.33 ms refresh period.
+
 The standalone guest regression exercises cancellation and delivery when
 the list enters the viewport, tracking ends, the timeout expires, or a
 pending list is released. It checks mutable index sets, native readback
