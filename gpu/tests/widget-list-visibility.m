@@ -23,6 +23,7 @@ static NSUInteger transitions[16], calls, invalidations;
 
 @interface TestList : NSObject {
 @public CGFloat x; NSUInteger state;
+    BOOL returnsEmpty;
     NSInteger cellsMode;
     NSIndexSet *shown, *ahead;
 }
@@ -75,8 +76,44 @@ static void applyCells(UIView *page, SEL sel, NSInteger mode, NSIndexSet *visibl
     NSIndexSet *a = [visible copy], *b = [prefetched copy];
     [list->shown release];
     [list->ahead release];
-    list->shown = a;
+    list->shown = !a && list->returnsEmpty && mode == ClearedCells ? [NSIndexSet new] : a;
     list->ahead = b ? b : [NSIndexSet new];  // A derived value when the argument was nil.
+}
+
+static void checkClearReadback(void) {
+    verifiedClears = [[NSHashTable weakObjectsHashTable] retain];
+    emptyIndexes = [NSIndexSet new];
+    TestList *list = [TestList new];
+    UIView *page = (UIView *)list;
+    NSUInteger before = cellCalls;
+    list->returnsEmpty = YES;
+    requestCells(page, NULL, ClearedCells, nil, nil);
+    assert(requestedCellMode(page, NULL) == ClearedCells && cellCalls == before + 1);
+    assert([verifiedClears containsObject:page]);
+
+    requestCells(page, NULL, ClearedCells, nil, nil);
+    assert(requestedCellMode(page, NULL) == ClearedCells);
+    assert([requestedVisibleIndexes(page, NULL) isEqual:emptyIndexes]);
+    assert([requestedPrefetchedIndexes(page, NULL) isEqual:emptyIndexes] && cellCalls == before + 1);
+    NSIndexSet *one = [NSIndexSet indexSetWithIndex:1];
+    requestCells(page, NULL, IndexedCells, one, emptyIndexes);
+    list->x = -350;
+    [IDroidListVisibility refresh:nil];
+    assert(cellCalls == before + 2 && [list->shown isEqual:one]);
+
+    // If this list starts returning nil, the next delayed read must ask it again.
+    list->returnsEmpty = NO;
+    requestCells(page, NULL, ClearedCells, nil, nil);
+    assert(![verifiedClears containsObject:page]);
+    list->x = -387;
+    requestCells(page, NULL, ClearedCells, nil, nil);
+    assert(requestedVisibleIndexes(page, NULL) == nil && cellCalls == before + 4);
+    [list release];
+    [IDroidListVisibility refresh:nil];
+    [verifiedClears release];
+    verifiedClears = nil;
+    [emptyIndexes release];
+    emptyIndexes = nil;
 }
 
 static void checkCells(void) {
@@ -101,9 +138,9 @@ static void checkCells(void) {
     list->x = -387;
     requestCells(page, NULL, IndexedCells, five, nil);
     assert(requestedPrefetchedIndexes(page, NULL) == list->ahead && list->ahead.count == 0 && cellCalls == 2);
-    requestCells(page, NULL, AllCells, nil, nil);
+    requestCells(page, NULL, ClearedCells, nil, nil);
     // A mode with derived indexes is materialized on the first read.
-    assert(requestedCellMode(page, NULL) == AllCells && cellCalls == 3);
+    assert(requestedCellMode(page, NULL) == ClearedCells && cellCalls == 3);
     requestCells(page, NULL, IndexedCells, five, empty);
     requestCells(page, NULL, 7, empty, five);
     assert(cellCalls == 5 && list->cellsMode == 7);
@@ -120,6 +157,7 @@ static void checkCells(void) {
     [IDroidListVisibility refresh:nil];
     assert(cellCalls == 7 && !cellUpdates.count && !displayLink);
     [list release];
+    checkClearReadback();
     [cellUpdates release];
 }
 

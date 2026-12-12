@@ -14,7 +14,7 @@
 // on iPhone14,7. Its SBHStringFromContentVisibility and SBHContentVisibilityIsVisible
 // identify these two states. Forward all other states in their original order.
 enum { Hidden = 2, VisibleInTransition = 3 };
-enum { IndexedCells = 1, AllCells = 2 };
+enum { IndexedCells = 1, ClearedCells = 2 };
 static const uint64_t maxDelayNS = 150000000;
 static void (*setVisibility)(UIView *, SEL, NSUInteger);
 static NSUInteger (*visibility)(UIView *, SEL);
@@ -26,12 +26,13 @@ static NSMapTable<UIView *, NSNumber *> *deadlines;
 static CADisplayLink *displayLink;
 
 // Each indexed request describes the whole desired set. The guest also uses
-// mode 2 with no index arguments. Keep a copy because callers can reuse them.
+// mode 2 to clear cells with no index arguments. Keep a copy because callers can reuse them.
 @interface IDroidListCells : NSObject {
 @public
     NSInteger mode;
     NSIndexSet *visible, *prefetched;
     uint64_t deadline;
+    BOOL readsEmpty;
 }
 @end
 @implementation IDroidListCells
@@ -42,7 +43,9 @@ static CADisplayLink *displayLink;
 }
 @end
 static NSMapTable<UIView *, IDroidListCells *> *cellUpdates;
-static SEL cellSetter;
+static SEL cellSetter, modeSelector, visibleSelector, prefetchedSelector;
+static NSHashTable<UIView *> *verifiedClears;
+static NSIndexSet *emptyIndexes;
 static void (*setCells)(UIView *, SEL, NSInteger, NSIndexSet *, NSIndexSet *);
 static NSInteger (*cellMode)(UIView *, SEL);
 static NSIndexSet *(*visibleIndexes)(UIView *, SEL), *(*prefetchedIndexes)(UIView *, SEL);
@@ -94,12 +97,30 @@ static BOOL hasRoom(NSMapTable *map) {
     return map.count < 4 || map.keyEnumerator.allObjects.count < 4;
 }
 
+// A clear may be read immediately and superseded by an offscreen prefetch.
+// Learn its two derived answers on the actual list before eliding that clear.
+static void materializeCells(UIView *list, SEL setter, NSInteger mode, NSIndexSet *visible, NSIndexSet *prefetched) {
+    setCells(list, setter, mode, visible, prefetched);
+    if (mode != ClearedCells || visible || prefetched || !verifiedClears) return;
+    if ([cellUpdates objectForKey:list] || cellMode(list, modeSelector) != ClearedCells) {
+        [verifiedClears removeObject:list];
+        return;
+    }
+    NSIndexSet *shown = visibleIndexes(list, visibleSelector);
+    NSIndexSet *ahead = prefetchedIndexes(list, prefetchedSelector);
+    if ([shown isKindOfClass:NSIndexSet.class] && !shown.count &&
+        [ahead isKindOfClass:NSIndexSet.class] && !ahead.count)
+        [verifiedClears addObject:list];
+    else
+        [verifiedClears removeObject:list];
+}
+
 static void publishCells(UIView *list) {
     IDroidListCells *update = [[cellUpdates objectForKey:list] retain];
     if (!update) return;
     // The setter reads the old, materialized state while applying the new one.
     [cellUpdates removeObjectForKey:list];
-    setCells(list, cellSetter, update->mode, update->visible, update->prefetched);
+    materializeCells(list, cellSetter, update->mode, update->visible, update->prefetched);
     [update release];
 }
 
@@ -146,8 +167,8 @@ static BOOL watch(UIView *list) {
 
 // During prefetch the list reads its requested state back. On this firmware
 // indexed mode and both supplied, non-nil index sets read back unchanged.
-// A nil argument can read back as an empty set. Materialize that request
-// before calling the native getter, which owns its derived answer.
+// A clear returns two empty sets on the measured lists. Other nil arguments
+// still require the native setter and getter to produce the derived answer.
 static IDroidListCells *requestedCells(UIView *list) {
     if (![NSThread isMainThread]) return nil;
     return [cellUpdates objectForKey:list];
@@ -155,18 +176,20 @@ static IDroidListCells *requestedCells(UIView *list) {
 
 static NSInteger requestedCellMode(UIView *list, SEL sel) {
     IDroidListCells *update = requestedCells(list);
-    if (update && update->mode == IndexedCells) return update->mode;
+    if (update && (update->mode == IndexedCells || update->readsEmpty)) return update->mode;
     if (update) publishCells(list);
     return cellMode(list, sel);
 }
 static NSIndexSet *requestedVisibleIndexes(UIView *list, SEL sel) {
     IDroidListCells *update = requestedCells(list);
+    if (update && update->readsEmpty) return emptyIndexes;
     if (update && update->mode == IndexedCells && update->visible) return [[update->visible retain] autorelease];
     if (update) publishCells(list);
     return visibleIndexes(list, sel);
 }
 static NSIndexSet *requestedPrefetchedIndexes(UIView *list, SEL sel) {
     IDroidListCells *update = requestedCells(list);
+    if (update && update->readsEmpty) return emptyIndexes;
     if (update && update->mode == IndexedCells && update->prefetched) return [[update->prefetched retain] autorelease];
     if (update) publishCells(list);
     return prefetchedIndexes(list, sel);
@@ -178,7 +201,7 @@ static void requestCells(UIView *list, SEL sel, NSInteger mode, NSIndexSet *visi
         return;
     }
     IDroidListCells *update = [cellUpdates objectForKey:list];
-    BOOL complete = (mode == AllCells && !visible && !prefetched) ||
+    BOOL complete = (mode == ClearedCells && !visible && !prefetched) ||
                     (mode == IndexedCells && (!visible || [visible isKindOfClass:NSIndexSet.class]) &&
                      (!prefetched || [prefetched isKindOfClass:NSIndexSet.class]));
     if (complete && (update || hasRoom(cellUpdates)) && onlyGutterExposed(list) && watch(list)) {
@@ -194,6 +217,7 @@ static void requestCells(UIView *list, SEL sel, NSInteger mode, NSIndexSet *visi
         update->visible = a;
         update->prefetched = b;
         update->mode = mode;
+        update->readsEmpty = mode == ClearedCells && [verifiedClears containsObject:list];
         if (now >= update->deadline) publishCells(list);
         return;
     }
@@ -202,7 +226,7 @@ static void requestCells(UIView *list, SEL sel, NSInteger mode, NSIndexSet *visi
         else publishCells(list);
         stopWatchingIfIdle();
     }
-    setCells(list, sel, mode, visible, prefetched);
+    materializeCells(list, sel, mode, visible, prefetched);
 }
 
 static void requestVisibility(UIView *list, SEL selector, NSUInteger mode) {
@@ -281,6 +305,11 @@ __attribute__((constructor)) static void configureListVisibility(void) {
             strcmp(method_getTypeEncoding(shown), "@16@0:8") ||
             strcmp(method_getTypeEncoding(prefetched), "@16@0:8")) return;
         cellUpdates = [[NSMapTable weakToStrongObjectsMapTable] retain];
+        modeSelector = method_getName(mode);
+        visibleSelector = method_getName(shown);
+        prefetchedSelector = method_getName(prefetched);
+        verifiedClears = [[NSHashTable weakObjectsHashTable] retain];
+        emptyIndexes = [NSIndexSet new];
         cellMode = (void *)replaceOnList(cls, mode, (IMP)requestedCellMode);
         visibleIndexes = (void *)replaceOnList(cls, shown, (IMP)requestedVisibleIndexes);
         prefetchedIndexes = (void *)replaceOnList(cls, prefetched, (IMP)requestedPrefetchedIndexes);
