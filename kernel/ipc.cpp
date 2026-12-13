@@ -8,7 +8,6 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <bit>
 #include <climits>
 #include <cstddef>
 #include <cstdio>
@@ -528,68 +527,64 @@ void grow_shared(T*& list, uint32_t old_size, uint32_t capacity) {
   list = next;
 }
 
-// One bit per member slot with a nonempty queue. Each higher-level bit marks a
-// nonempty word below it, so the lowest ready slot is the old member walk's answer.
-// All reads and changes, including changes from other tasks, hold the IPC lock.
+// Members with queued messages take turns, in the order they became ready in
+// this set. A port can belong to several sets with independent delivery order.
+// The IPC lock protects the shared array and its one-based links; slot 0 is
+// the ready list's sentinel, with next at the head and prev at the tail.
 struct SetMembers {
-  uint32_t* ids;
+  struct Member { uint32_t id, prev, next; };
+  Member* slots;
   uint32_t count, capacity;
-  uint64_t* ready;  // for >64 slots: the leaf words followed by their group words
-  uint64_t nonempty;  // the ready slots themselves up to 64, otherwise the nonempty groups
-  static_assert(kMaxPorts <= 64 * 64 * 64);
 
   uint32_t append(uint32_t id) {
     if (count == capacity) {
-      uint32_t next = capacity ? 2 * capacity : 4;
-      grow_shared(ids, count, next);
-      if (next > 64) {
-        uint32_t words = next / 64;
-        auto* grown = shm::make<uint64_t>(words + (words + 63) / 64);
-        if (ready) {
-          uint32_t old = capacity / 64;
-          memcpy(grown, ready, old * sizeof(uint64_t));
-          memcpy(grown + words, ready + old, ((old + 63) / 64) * sizeof(uint64_t));
-          shm::free(ready);
-        } else {
-          grown[0] = nonempty;
-          nonempty = grown[0] != 0;
-          grown[words] = nonempty;
-        }
-        ready = grown;
+      capacity = capacity ? 2 * capacity : 4;
+      grow_shared(slots, count ? count + 1 : 0, capacity + 1);
+    }
+    slots[++count] = {id, 0, 0};
+    return count;
+  }
+
+  bool linked(uint32_t slot) const {
+    return slots[slot].prev || slots[slot].next || slots[0].next == slot;
+  }
+
+  void make_ready(uint32_t slot) {
+    uint32_t tail = slots[0].prev;
+    slots[slot].prev = tail;
+    slots[slot].next = 0;
+    slots[tail].next = slot;
+    slots[0].prev = slot;
+  }
+
+  void clear_ready(uint32_t slot) {
+    auto& m = slots[slot];
+    slots[m.prev].next = m.next;
+    slots[m.next].prev = m.prev;
+    m.prev = m.next = 0;
+  }
+
+  uint32_t first() const { return slots[slots[0].next].id; }
+
+  void rotate() {
+    uint32_t head = slots[0].next;
+    if (head != slots[0].prev) {
+      clear_ready(head);
+      make_ready(head);
+    }
+  }
+
+  void erase(uint32_t slot) {
+    if (linked(slot)) clear_ready(slot);
+    if (slot != count) {
+      auto moved = slots[count];
+      if (linked(count)) {
+        slots[moved.prev].next = slot;
+        slots[moved.next].prev = slot;
       }
-      capacity = next;
+      slots[slot] = moved;
     }
-    ids[count] = id;
-    return count++;
-  }
-
-  void mark(uint32_t slot, bool on) {
-    uint64_t mask = uint64_t{1} << (slot % 64);
-    if (!ready) {
-      nonempty = on ? nonempty | mask : nonempty & ~mask;
-      return;
-    }
-    uint32_t word = slot / 64, group = word / 64;
-    uint64_t* groups = ready + capacity / 64;
-    uint64_t old = ready[word];
-    ready[word] = on ? old | mask : old & ~mask;
-    if ((old == 0) == (ready[word] == 0)) return;
-    uint64_t word_bit = uint64_t{1} << (word % 64);
-    if (on) {
-      groups[group] |= word_bit;
-      nonempty |= uint64_t{1} << group;
-    } else {
-      groups[group] &= ~word_bit;
-      if (!groups[group]) nonempty &= ~(uint64_t{1} << group);
-    }
-  }
-
-  uint32_t first() const {
-    if (!nonempty) return 0;
-    if (!ready) return ids[std::countr_zero(nonempty)];
-    unsigned group = std::countr_zero(nonempty);
-    unsigned word = group * 64 + std::countr_zero(ready[capacity / 64 + group]);
-    return ids[word * 64 + std::countr_zero(ready[word])];
+    --count;
   }
 };
 
@@ -610,7 +605,7 @@ void join_set(uint32_t id, uint32_t set_id) {
   }
   p.sets[p.nsets++] = {set_id, slot};
   if (p.head) {
-    members->mark(slot, true);
+    members->make_ready(slot);
     wake(set_id);
   }
 }
@@ -618,14 +613,11 @@ void join_set(uint32_t id, uint32_t set_id) {
 void leave_set(Port& p, uint32_t index) {
   auto [set_id, slot] = p.sets[index];
   SetMembers& m = *g->ports[set_id].members;
-  uint32_t last = --m.count;
-  if (slot != last) {
-    m.ids[slot] = m.ids[last];
-    Port& moved = g->ports[m.ids[slot]];
+  if (slot != m.count) {
+    Port& moved = g->ports[m.slots[m.count].id];
     moved.sets[membership_index(moved, set_id)].slot = slot;
-    m.mark(slot, moved.head != nullptr);
   }
-  m.mark(last, false);
+  m.erase(slot);
   p.sets[index] = p.sets[--p.nsets];
 }
 
@@ -643,13 +635,12 @@ void destroy_set(uint32_t set_id, bool wake_self = true) {
   Port& s = g->ports[set_id];
   if (!s.used) return;
   if (auto* members = s.members) {
-    for (uint32_t i = 0; i < members->count; ++i) {
-      Port& m = g->ports[members->ids[i]];
+    for (uint32_t i = 1; i <= members->count; ++i) {
+      Port& m = g->ports[members->slots[i].id];
       uint32_t index = membership_index(m, set_id);
       m.sets[index] = m.sets[--m.nsets];
     }
-    shm::free(members->ids);
-    shm::free(members->ready);
+    shm::free(members->slots);
     shm::free(members);
     s.members = nullptr;
   }
@@ -681,11 +672,19 @@ void notify(NotifyRef r, uint32_t msgid, uint32_t value) {
 void kill_port(uint32_t id, bool wake_self = true);
 void destroy_msg(Msg* m);
 
+void clear_set_readiness(Port& p) {
+  for (uint32_t i = 0; i < p.nsets; ++i) {
+    auto [set, slot] = p.sets[i];
+    g->ports[set].members->clear_ready(slot);
+  }
+}
+
 // The callbacks of a released notifier (key) still queued at its wake port: they go with
 // it, and other registrations' messages on the same port stay.
 void drop_io_callbacks(uint32_t wake, uint64_t key) {
   if (!wake) return;
   Port& p = g->ports[wake];
+  if (!p.head) return;
   Msg* prev = nullptr;
   for (Msg* m = p.head; m;) {
     Msg* next = m->next;
@@ -699,6 +698,7 @@ void drop_io_callbacks(uint32_t wake, uint64_t key) {
     }
     m = next;
   }
+  if (!p.head) clear_set_readiness(p);
 }
 
 // Kernel objects that exist only as the handle a task holds (the kernel keeps no id of
@@ -864,7 +864,7 @@ void enqueue(uint32_t id, Msg* m) {
   wake(id);
   for (uint32_t i = 0; i < p.nsets; ++i) {
     auto [set, slot] = p.sets[i];
-    if (p.count == 1) g->ports[set].members->mark(slot, true);
+    if (p.count == 1) g->ports[set].members->make_ready(slot);
     wake(set);
   }
 }
@@ -1403,10 +1403,7 @@ void pop_message(Port& p) {
   --p.count;
   if (!p.head) {
     p.tail = nullptr;
-    for (uint32_t i = 0; i < p.nsets; ++i) {
-      auto [set, slot] = p.sets[i];
-      g->ports[set].members->mark(slot, false);
-    }
+    clear_set_readiness(p);
   }
 }
 
@@ -1437,6 +1434,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
       Port& waitp = g->ports[e->port];
       uint32_t id = ready_port(*e);
       if (id) {
+        // Even a MACH_RCV_LARGE size query gives the next member a turn.
+        if (e->pset) waitp.members->rotate();
         Port& p = g->ports[id];
         Msg* m = p.head;
         const uint32_t size = msg_size(m);
@@ -1465,7 +1464,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         }
         pop_message(p);
         if (event) {
-          event->more = e->pset ? waitp.members->nonempty != 0 : p.head != nullptr;
+          event->more = e->pset ? waitp.members->first() != 0 : p.head != nullptr;
           if (from_end) buf += cap - need;
           event->address = reinterpret_cast<uint64_t>(buf);
         }
@@ -2771,7 +2770,7 @@ void set_ready_hook(uint32_t name, ReadyHook hook, uint64_t cookie) {
     p.hook_task = g_task;
     p.hook_cookie = cookie;
     p.hook_posted = false;
-    ready = p.head || (p.members && p.members->nonempty);
+    ready = p.head || (p.members && p.members->first());
   }
   start_watch();
   if (ready) hook(cookie);

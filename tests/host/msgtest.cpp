@@ -343,9 +343,9 @@ static void check_set_receive() {
   ipc::KeventMessage m;
   check(ipc::receive_into(set, 2, addr, sizeof buf - 1, true, m) == ipc::MACH_RCV_TOO_LARGE &&
         m.member == a && m.size == sizeof buf && m.more && !buf[1], "short area keeps message and identifies member");
-  for (uint32_t id = 5; id <= 7; ++id)
+  for (uint32_t id : {7u, 5u, 6u})
     check(ipc::receive_into(set, 2, addr, sizeof buf, false, m) == 0 &&
-          buf[5] == id && m.more == (id != 7), "same port backlog and next ready set member");
+          buf[5] == id && m.more == (id != 6), "size query gives the next ready member a turn");
   check(ipc::receive_into(set, 2, addr, sizeof buf, false, m) == ipc::MACH_RCV_TIMED_OUT &&
         !m.size && !m.more, "empty set");
 }
@@ -376,7 +376,7 @@ static void check_concurrent_receive() {
 
 static void check_set_membership_changes() {
   uint32_t set = ipc::port_allocate(3), other = ipc::port_allocate(3);
-  uint32_t ports[4101];  // cross both the 64-slot and 4096-slot readiness boundaries
+  uint32_t ports[4101];  // grow the membership array with queued messages
   for (unsigned i = 0; i < std::size(ports); ++i) {
     ports[i] = ipc::port_allocate(1);
     if (ipc::port_insert_member(ports[i], set)) std::abort();
@@ -392,13 +392,13 @@ static void check_set_membership_changes() {
     return !ipc::receive_into(s, 2, reinterpret_cast<uint64_t>(buf), sizeof buf, false, m)
         && buf[3] == port && m.more == more;
   };
-  check(take(set, ports[63], true) && take(set, ports[4095], false), "nonempty words survive set growth");
+  check(take(set, ports[63], true) && take(set, ports[4095], false), "ready members survive set growth");
   for (unsigned i : {4100u, 4096u, 64u}) send_header(ports[i], i);
   if (ipc::port_insert_member(ports[4100], other)) std::abort();
-  check(first(set) == ports[64] && first(other) == ports[4100], "register a queued port in a second set");
+  check(first(set) == ports[4100] && first(other) == ports[4100], "register a queued port in a second set");
   // Removing an empty member swaps the last (ready) member into its slot.
   if (ipc::port_extract_member(ports[0], set)) std::abort();
-  check(first(set) == ports[4100] && take(other, ports[4100], false) && first(set) == ports[64],
+  check(first(set) == ports[4100] && take(other, ports[4100], false) && first(set) == ports[4096],
         "compacted slot stays ordered and draining one set updates the other");
   if (ipc::port_move_member(ports[64], other)) std::abort();
   check(first(set) == ports[4096] && first(other) == ports[64], "move a queued receive right");
