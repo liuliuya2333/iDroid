@@ -868,7 +868,7 @@ void read_battery(Value& props) {
   flag("ExternalChargeCapable", external);
   flag("IsCharging", r.status == battery::kStatusCharging);
   flag("FullyCharged", r.status == battery::kStatusFull);
-  flag("AtCriticalLevel", r.percent <= 1);
+  flag("AtCriticalLevel", r.critical());
   number("CurrentCapacity", r.percent);
   // Android tells the charge left, not the battery's capacity: the full charge is what the
   // charge left and the percent make, and that is the design capacity too (the health the
