@@ -23,6 +23,7 @@ def summary(record, hz):
             or any(b <= a for a, b in zip(frames, frames[1:]))):
         raise ValueError("incomplete or unordered display timestamps")
     intervals = [(b - a) / 1e6 for a, b in zip(frames, frames[1:])]
+    longest_interval = max(intervals)
     quantiles = statistics.quantiles(intervals, n=1000, method="inclusive") if len(intervals) > 1 else intervals * 999
     period = 1000 / hz
     missed = [max(0, int(ms / period + 0.5) - 1) for ms in intervals]
@@ -37,7 +38,7 @@ def summary(record, hz):
     result = dict(seconds=round(seconds, 3), frames=len(frames), moves=record.get("moves"),
                 fps=round(len(frames) / seconds, 2), median_ms=round(statistics.median(intervals), 2),
                 p95_ms=round(quantiles[949], 2), p99_ms=round(quantiles[989], 2),
-                p99_9_ms=round(quantiles[998], 2), max_ms=round(max(intervals), 2),
+                p99_9_ms=round(quantiles[998], 2), max_ms=round(longest_interval, 2),
                 estimated_missed_refreshes=sum(missed), gaps_over_100ms=sum(ms > 100 for ms in intervals),
                 worst_full_second_frames=min(per_second, default=None),
                 first_present_after_down_ms=round((frames[0] - start) / 1e6, 2),
@@ -46,6 +47,14 @@ def summary(record, hz):
                 target_hz=hz, inset_percent=record.get("inset_percent", 0))
     if "start_screen" in record:
         result["start_screen"] = record["start_screen"]
+    if record.get("capture_gaps") == []:
+        # A guest that stops drawing has no following present to close its last interval.
+        # Keep both gesture edges in the time without a new picture on the panel.
+        spans = (((frames[0] - start) / 1e6, "after_down"),
+                 (longest_interval, "between_presents"),
+                 ((end - frames[-1]) / 1e6, "before_up"))
+        duration, location = max(spans, key=lambda span: span[0])
+        result["longest_without_new_present"] = {"ms": round(duration, 2), "location": location}
     cadence = dict(no_estimated_miss=on_time, missed_one_refresh=single_miss,
                    missed_multiple_refreshes=len(missed) - on_time - single_miss)
     result["present_intervals"] = cadence

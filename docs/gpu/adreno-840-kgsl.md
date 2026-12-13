@@ -1111,6 +1111,42 @@ The two clusters advertised hardware maxima of 3.63 and 4.61 GHz. Across
 all 36 one-second samples bracketing that drag their policy ceilings were
 1.79 and 1.27 GHz, respectively, with battery temperature at 34.4–34.3 °C.
 
+The packaged clock build delivered 62,007 distinct panel presents during
+a 600.006-second first-page drag with 71,997 MOVE events and continuous
+display history. Throughput was 103.34 FPS. P95/P99/P99.9 were
+16.63/33.25/44.32 ms, with 77 frames in the slowest full second. The two
+longest intervals were 141.24 and 141.33 ms. Their buffers became ready
+141.54 and 145.10 ms apart. Of 34 displayed intervals over 45 ms, 31
+also exceeded 45 ms between ready buffers.
+
+From a stationary Home Screen, the first recorded change at the tapped
+icon appeared at 86 ms for Settings, 47 ms for Clock and 45 ms for
+Calendar. The corresponding first changes to the page body appeared at
+344, 263 and 269 ms. Each app was measured once.
+
+### SpringBoard timer delivery through Mach port sets
+
+In a continuous ten-second instrumented drag, SpringBoard's main thread
+received 1,096 expirations from one timer with an 8.33 ms cadence. There
+were 26 gaps of two or more periods between scheduled deadlines. For
+those gaps the median expiry lateness was 0.20 ms. The previous message
+then spent a median of 28.12 ms queued. After receiving it, the main
+thread took a median of 5.06 microseconds to arm the next timer. In 24
+of the 26 gaps, the main thread received other messages through the
+same port set while that timer message was queued, up to 26 per gap.
+
+The old set selected the lowest ready membership slot on every receive.
+With two backlogged ports, XNU alternated between them in all twelve
+trials, starting with whichever port became ready first. A receive
+buffer size query also advanced the turn. The guest kernel now keeps
+that ready order independently per set. The same arm64e ABI fixture
+matched the macOS reference on the phone after the change.
+
+One completed 12-second first-page drag per version reached 99.61 FPS
+before and 100.82 FPS after the change, with P99 at 41.56 and 33.25 ms.
+The guest exited before another candidate drag at low charge. These short
+runs leave the sustained effect of the change open.
+
 ## Repeating the display measurement
 
 Build the input fixture with a JDK and Android SDK, then install it on the test phone.
@@ -1160,6 +1196,10 @@ The sampler records actual present times from the panel layer across the complet
 finger-down interval. It checks the overlapping SurfaceFlinger history for lost
 samples and retains long gaps. The output includes the slowest full second,
 P95/P99/P99.9, the longest interval and the temperatures at both ends.
+With continuous coverage, `longest_without_new_present` also compares the
+time from DOWN to the first present and from the last present to UP. A
+one-minute icon-page run ended with 17.32 seconds without a new frame
+when the guest stopped. Its longest closed interval was only 74.82 ms.
 For each actual present it also saves the frame-ready timestamp when SurfaceFlinger
 provides a unique one. The replay reports the median, P95 and maximum time from
 ready to present and the number of frames with usable pairs. An older capture
