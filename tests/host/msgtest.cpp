@@ -426,7 +426,7 @@ static void check_cross_process_set() {
   if (child < 0) std::abort();
   trap::Ctx ctx{};
   ipc::MsgArgs msg{};
-  constexpr unsigned body_words[] = {0, 1, 5, 6, 7, 32};
+  constexpr unsigned body_words[] = {0, 1, 5, 6, 7, 8, 32};
   uint32_t buf[6 + 32 + 2]{};
   msg.buf = reinterpret_cast<uint64_t>(buf);
   if (!child) {
