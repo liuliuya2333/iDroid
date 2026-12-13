@@ -1143,6 +1143,12 @@ the asynchronous firehose drain notification. A separate trace identified
 logd as the sender of that ID. The timer trace did not record CPU stacks
 or scheduling states during these waits.
 
+In the same capture, 16 of the 19 displayed intervals over 40 ms had a
+buffer-ready interval overlapping one of those queued timer messages.
+The longest display interval was 74.79 ms. Of the 72.34 ms between its
+buffers becoming ready, 53.12 ms preceded the first receive from the set
+and 1.00 ms followed that receive while the timer was still queued.
+
 The old set selected the lowest ready membership slot on every receive.
 With two backlogged ports, XNU alternated between them in all twelve
 trials, starting with whichever port became ready first. A receive
@@ -1155,11 +1161,17 @@ before and 100.82 FPS after the change, with P99 at 41.56 and 33.25 ms.
 The guest exited before another candidate drag at low charge. These short
 runs leave the sustained effect of the change open.
 
-Queued Mach messages now carry up to 24 bytes of payload within their
-existing 128-byte shared arena block. A timer expiry fits exactly.
+Queued Mach messages now carry up to 28 bytes of payload within their
+existing 128-byte shared arena block. A timer expiry uses 24 bytes. The
+main thread received 449 asynchronous firehose notifications on an
+individual port during this drag. A sender generated with MIG on arm64
+macOS from the public notification signature delivered a 52-byte Mach
+message with a 28-byte body.
+[Firehose reply interface](https://github.com/apple-oss-distributions/libdispatch/blob/main/src/firehose/firehose_reply.defs)
+
 In an Android arm64 regression run under QEMU, 1,024 send/receive pairs
-with 24-byte bodies went from 2,048 arena allocations and 2,048 frees to
-1,024 of each. Header-only and 28-byte messages kept their old counts.
+at each of 24 and 28 bytes went from 2,048 arena allocations and 2,048
+frees to 1,024 of each. Header-only and 32-byte messages kept their old counts.
 This measures allocator work; phone display timing for this change is pending.
 
 ## Repeating the display measurement

@@ -60,7 +60,6 @@ struct Msg {
   uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
   uint32_t bits;
   uint32_t id;
-  uint32_t dest_right;
   uint32_t reply_port;
   uint32_t ndesc;
   uint32_t body_len;
@@ -69,9 +68,9 @@ struct Msg {
   uint32_t sender_ruid, sender_rgid;  // real, at send time
   int32_t sender_auid;                // audit user id at send time
   int32_t sender_asid;                // audit session id at send time
-  uint8_t reply_right;
+  uint8_t dest_right, reply_right;
   bool starts_io_interest;  // the first descriptor owns the registration right
-  uint8_t inline_body[24];  // includes a timer expiry's three zeroed words
+  uint8_t inline_body[28];  // fits timer expiries and small MIG notifications
 
   void allocate_body(uint32_t length) {
     body_len = length;
@@ -83,7 +82,7 @@ struct Msg {
 static_assert(sizeof(Msg) <= 112);
 
 void free_msg(Msg* m) {
-  if (m->body && m->body != m->inline_body) shm::free(m->body);
+  if (m->body_len > sizeof m->inline_body) shm::free(m->body);
   shm::free(m);
 }
 
