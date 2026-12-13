@@ -1135,6 +1135,14 @@ thread took a median of 5.06 microseconds to arm the next timer. In 24
 of the 26 gaps, the main thread received other messages through the
 same port set while that timer message was queued, up to 26 per gap.
 
+Of the 784.62 ms of queue time across the 26 gaps, 732.05 ms (93.3%)
+elapsed before the main thread first dequeued any message from the set
+that eventually delivered the timer. In that first part of the wait it
+received 178 messages on individual ports. Of these, 110 had ID 11702,
+the asynchronous firehose drain notification. A separate trace identified
+logd as the sender of that ID. The timer trace did not record CPU stacks
+or scheduling states during these waits.
+
 The old set selected the lowest ready membership slot on every receive.
 With two backlogged ports, XNU alternated between them in all twelve
 trials, starting with whichever port became ready first. A receive
@@ -1146,6 +1154,13 @@ One completed 12-second first-page drag per version reached 99.61 FPS
 before and 100.82 FPS after the change, with P99 at 41.56 and 33.25 ms.
 The guest exited before another candidate drag at low charge. These short
 runs leave the sustained effect of the change open.
+
+Queued Mach messages now carry up to 24 bytes of payload within their
+existing 128-byte shared arena block. A timer expiry fits exactly.
+In an Android arm64 regression run under QEMU, 1,024 send/receive pairs
+with 24-byte bodies went from 2,048 arena allocations and 2,048 frees to
+1,024 of each. Header-only and 28-byte messages kept their old counts.
+This measures allocator work; phone display timing for this change is pending.
 
 ## Repeating the display measurement
 

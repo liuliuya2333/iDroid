@@ -426,7 +426,8 @@ static void check_cross_process_set() {
   if (child < 0) std::abort();
   trap::Ctx ctx{};
   ipc::MsgArgs msg{};
-  uint32_t buf[8]{};
+  constexpr unsigned body_words[] = {0, 1, 5, 6, 7, 32};
+  uint32_t buf[6 + 32 + 2]{};
   msg.buf = reinterpret_cast<uint64_t>(buf);
   if (!child) {
     int sender = ipc::task_create_for_spawn(getpid(), owner);
@@ -435,9 +436,11 @@ static void check_cross_process_set() {
     if (ipc::special_port_get(sender, 4, &msg.remote) || !msg.remote) _exit(2);
     msg.options = 1;
     msg.bits = 19;  // COPY_SEND
-    msg.send_size = 24;
-    for (int i = 0; i < 128; ++i) {
+    for (unsigned i = 0; i < 128; ++i) {
       msg.id = i;
+      unsigned words = body_words[i % std::size(body_words)];
+      msg.send_size = 24 + 4 * words;
+      for (unsigned j = 0; j < words; ++j) buf[6 + j] = (i << 16) | j;
       if (ipc::mach_msg(ctx, msg)) _exit(3);
     }
     ipc::task_destroy(sender, getpid());
@@ -448,8 +451,11 @@ static void check_cross_process_set() {
   msg.rcv_size = sizeof buf;
   msg.timeout_ms = 2000;
   bool delivered = true;
-  for (unsigned i = 0; i < 128 && delivered; ++i)
-    delivered = !ipc::mach_msg(ctx, msg) && buf[5] == i && buf[3] == port;
+  for (unsigned i = 0; i < 128 && delivered; ++i) {
+    unsigned words = body_words[i % std::size(body_words)];
+    delivered = !ipc::mach_msg(ctx, msg) && buf[5] == i && buf[3] == port && buf[1] == 24 + 4 * words;
+    for (unsigned j = 0; j < words; ++j) delivered &= buf[6 + j] == ((i << 16) | j);
+  }
   int status;
   if (waitpid(child, &status, 0) != child) std::abort();
   check(WIFEXITED(status) && WEXITSTATUS(status) == 0 && delivered && !ipc::peek(set, nullptr, nullptr),
@@ -478,7 +484,10 @@ static void check_mach_timers() {
   uint64_t when = commpage::absolute_time() + commpage::kFrequency / 100;
   check(!ipc::mk_timer_arm(timer, when) && !ipc::mach_msg(ctx, r) &&
         commpage::absolute_time() >= when && buf[1] == 48 && buf[3] == timer, "earlier timer deadline fires");
-  check(!ipc::mk_timer_arm(timer, 0) && !ipc::mach_msg(ctx, r), "zero deadline fires immediately");
+  memset(buf, 0xff, sizeof buf);
+  const uint32_t zero_body[6]{};
+  check(!ipc::mk_timer_arm(timer, 0) && !ipc::mach_msg(ctx, r) && buf[1] == 48 &&
+        !memcmp(buf + 6, zero_body, sizeof zero_body), "zero deadline delivers a zero-filled expiry");
   uint64_t reported = 0;
   check(!ipc::mk_timer_arm(timer, UINT64_MAX) && !ipc::mk_timer_cancel(timer, &reported) && reported == UINT64_MAX,
         "maximum deadline survives cancellation");

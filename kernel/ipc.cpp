@@ -55,23 +55,37 @@ struct Desc {
 
 struct Msg {
   Msg* next;
+  Desc* descs;
+  uint8_t* body;
+  uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
   uint32_t bits;
   uint32_t id;
   uint32_t dest_right;
   uint32_t reply_port;
-  uint8_t reply_right;
-  uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
-  bool starts_io_interest;  // the first descriptor owns the registration right
   uint32_t ndesc;
-  Desc* descs;
-  uint8_t* body;
   uint32_t body_len;
   int32_t sender_pid;
   uint32_t sender_uid, sender_gid;    // effective, at send time
   uint32_t sender_ruid, sender_rgid;  // real, at send time
   int32_t sender_auid;                // audit user id at send time
   int32_t sender_asid;                // audit session id at send time
+  uint8_t reply_right;
+  bool starts_io_interest;  // the first descriptor owns the registration right
+  uint8_t inline_body[24];  // includes a timer expiry's three zeroed words
+
+  void allocate_body(uint32_t length) {
+    body_len = length;
+    body = length <= sizeof inline_body ? inline_body : static_cast<uint8_t*>(shm::alloc(length));
+  }
 };
+
+// Keep a queued message in the arena's 128-byte size class (16-byte block header).
+static_assert(sizeof(Msg) <= 112);
+
+void free_msg(Msg* m) {
+  if (m->body && m->body != m->inline_body) shm::free(m->body);
+  shm::free(m);
+}
 
 struct NotifyRef {
   uint32_t port;
@@ -661,8 +675,7 @@ void notify(NotifyRef r, uint32_t msgid, uint32_t value) {
   Msg* m = shm::make<Msg>();
   m->id = msgid;
   m->dest_right = R_SEND_ONCE;
-  m->body_len = 12;
-  m->body = static_cast<uint8_t*>(shm::alloc(12));
+  m->allocate_body(12);
   static const uint8_t kNdr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
   memcpy(m->body, kNdr, 8);
   memcpy(m->body + 8, &value, 4);
@@ -802,8 +815,7 @@ void destroy_msg(Msg* m) {
     }
   }
   shm::free(m->descs);
-  shm::free(m->body);
-  shm::free(m);
+  free_msg(m);
 }
 
 void enqueue(uint32_t id, Msg* m) {
@@ -1214,9 +1226,8 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
     destroy_msg(m);
     return MACH_SEND_INVALID_DATA;
   }
-  m->body_len = static_cast<uint32_t>(end - p);
-  if (m->body_len) {
-    m->body = static_cast<uint8_t*>(shm::alloc(m->body_len));
+  if (end != p) {
+    m->allocate_body(static_cast<uint32_t>(end - p));
     memcpy(m->body, p, m->body_len);
   }
   *out = m;
@@ -1236,8 +1247,7 @@ void free_msg_storage(Msg* m) {
     }
   }
   if (m->descs) shm::free(m->descs);
-  if (m->body) shm::free(m->body);
-  shm::free(m);
+  free_msg(m);
 }
 
 struct CopyoutMeta {
@@ -1532,8 +1542,7 @@ void* timer_main(void*) {
             !p.armed || p.deadline != deadline) continue;
         p.armed = false;
         Msg* m = shm::make<Msg>();
-        m->body_len = 24;  // mk_timer_expire_msg_t: header + 3 x uint64
-        m->body = static_cast<uint8_t*>(shm::alloc(24));
+        m->allocate_body(24);  // mk_timer_expire_msg_t: header + 3 x uint64
         m->dest_right = R_SEND;
         enqueue(id, m);
       }
@@ -2578,8 +2587,7 @@ bool io_interest_notify(uint64_t key, uint32_t msg_id, const void* body, uint32_
   m->descs[0].type = 0;
   m->descs[0].port = service;
   m->descs[0].right = R_SEND;
-  m->body_len = size;
-  m->body = static_cast<uint8_t*>(shm::alloc(size));
+  m->allocate_body(size);
   memcpy(m->body, body, size);
   if (notifier.interest_active) {
     notifier.interest_queued = true;
