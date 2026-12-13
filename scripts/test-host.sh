@@ -24,7 +24,8 @@ build_perf_tests() {
       displayeventtest) "$@" -pthread "$source" -o "build/host/$test" ;;
       iosurfacemappingtest) "$@" -pthread "$source" kernel/iosurface.cpp kernel/shm.cpp kernel/log.cpp -o "build/host/$test" ;;
       gputransporttest) "$@" "$source" kernel/gpu_transport.cpp -o "build/host/$test" ;;
-      keventfdtest) "$@" "$source" kernel/kevent.cpp -o "build/host/$test" ;;
+      keventfdtest) "$@" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        "$source" kernel/kevent.cpp kernel/darwin.cpp -o "build/host/$test" ;;
       *) "$@" "$source" -o "build/host/$test" ;;
     esac
   done
@@ -53,7 +54,8 @@ if [ -x "$CXX" ]; then
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/machotest.cpp -o build/host/machotest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
-    tests/host/msgtest.cpp kernel/ipc.cpp kernel/kevent.cpp kernel/shm.cpp -o build/host/msgtest
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/msgtest.cpp kernel/ipc.cpp kernel/kevent.cpp kernel/shm.cpp kernel/darwin.cpp -o build/host/msgtest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/memobjtest.cpp kernel/memobj.cpp kernel/shm.cpp -o build/host/memobjtest
@@ -100,7 +102,8 @@ if [ "$TARGET" = local ] && [ ! -x build/host/xattrtest ]; then
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/msgtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
-    tests/host/msgtest.cpp kernel/ipc.cpp kernel/kevent.cpp kernel/shm.cpp -o build/host/msgtest
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/msgtest.cpp kernel/ipc.cpp kernel/kevent.cpp kernel/shm.cpp kernel/darwin.cpp -o build/host/msgtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/memobjtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
