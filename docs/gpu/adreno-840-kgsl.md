@@ -980,6 +980,97 @@ each sleep waited for. In seven separately traced 41–50 ms intervals,
 only four of 43 same-process wake edges had a user sample on the waker
 in the same running slice within 2 ms before the wake.
 
+### What the SpringBoard main thread slept on
+
+An instrumented ikernel recorded the main thread's BSD and Mach calls
+and the nested shared-futex waits in a memory ring. A 34-second drag
+produced 17,672 records of 30 µs or longer without wrapping the ring.
+The 49.88 and 58.19 ms display intervals had 16.01 and 18.18 ms of
+main-thread sleep between their buffer-ready timestamps. Of those,
+15.59 and 18.18 ms respectively were spent in `mach_msg2_trap` receiving
+on the same port name, inside `ipc::receive`'s wait for a message.
+
+In a second diagnostic build, each queued message carried its enqueue
+time and sender thread. Seven separate 41–83 ms intervals had 77.62 ms
+of main-thread sleep in total. Intersecting the sleeps with receive
+calls ending in an identified message accounted for 72.12 ms. Of that
+sleep, 71.88 ms preceded message enqueue and 0.24 ms followed it.
+Mach timer expiry messages accounted for 41.48 ms of the matched
+sleep. In the 83.11 ms interval the main thread ran for 70.93 ms and
+slept for 7.67 ms.
+
+A third capture compared 2,729 Mach timer expirations received by the
+main thread with their guest-requested deadlines during a 26-second
+drag. The timer worker was 0.078 ms late at the median, 0.263 ms at
+P95 and 0.896 ms at P99. The largest delay was 3.125 ms. Of the 20
+expirations in ready intervals corresponding to displayed gaps over
+40 ms, the largest delay was 1.603 ms. These measurements distinguish
+waiting until the requested deadline from delivering the timer late.
+
+### Repeated icon grid queries
+
+A main-thread probe around the native bulk lookup recorded 12,792 calls
+in 18.91 seconds of counter samples on the first page. Of these, 11,306
+repeated the model, grid object and exact set of cell indexes within one
+8.33 ms period. Calls with repeated keys spent 291 ms inside the native
+implementation, including nested probes. In a second run, 10,243 repeat
+lookups matched a saved snapshot in both icon identity and order.
+
+A switchable prototype reused the result only with matching model
+mutation and layout-generation counts, grid identity and indexes, and
+expired entries after one period. Four 18-second first-page drags in
+one guest process reached 101.08 / 105.77 / 105.60 / 104.34 FPS with
+reuse off / on / on / off. P99 was 33.24 / 24.93 / 24.93 / 33.25 ms.
+This experiment covered swiping. Individual grid objects also support
+in-place edits. The packaged build keeps the native lookup.
+
+### Metal resource binding with a live no-copy buffer
+
+The command encoder had a cache for the ids of resources it already
+kept. One live no-copy shadow anywhere in the process prevented even
+ordinary resources from entering this cache. The guest driver now marks
+a buffer with a shadow at creation and propagates that mark to its buffer
+textures and their views. Shadow-backed resources still register every
+required access. IOSurface-backed resources retain their separate tracking.
+
+On the phone, each independent guest benchmark held a writable no-copy
+buffer alive and bound a separate ordinary buffer 2,048 times per trial.
+Across 25 trials per launch, the median time per binding was 100.4 and
+109.1 ns on the previous build, and 31.0, 30.4 and 29.8 ns on the new
+build. These measurements time the public encoder call only. A second
+part made two nested views of a buffer texture and checked CPU-to-GPU
+and GPU-to-CPU transfers for eight rounds, including untouched bytes.
+Both builds passed. Seven macOS wrapper regression cases passed on the
+new code. The complete wrapper suite stopped at the same
+`encoder-no-buffer` assertion on both builds.
+
+Four 28-second first-page drags used signed packages without instrumentation,
+in control / candidate / candidate / control order. Each started from the
+same screenshot and had complete SurfaceFlinger coverage. The four runs
+reached 102.01 / 103.88 / 103.65 / 104.16 FPS. P99 was 33.24 / 24.93 /
+33.24 / 33.24 ms and the maxima were 108.00 / 91.39 / 58.16 / 66.47 ms.
+The encoder improvement was repeatable in isolation. Home Screen
+throughput overlapped the controls.
+
+On the packaged candidate, separate one-minute icon-page and Settings
+drags reached 108.12 and 108.15 FPS. Their P99 intervals were 33.25 and
+16.63 ms and their maxima were 58.18 and 66.47 ms. A recorded tap on
+Settings first changed the icon region at 60.58 ms and the page body
+at 342.88 ms. The preceding recorded frames were at 22.69 and 301.40 ms.
+
+The independent transfer fixture also exposed a second copy in the host
+runtime. The host reported a refused 128 KiB region import and a copied
+import. Device enumeration in the app UID found no
+`VK_EXT_external_memory_host` on either bundled Turnip or the system
+driver. Both advertised importable storage/transfer buffers for DMA-BUF
+and Android hardware buffer handles. In a separate two-process test, a CPU
+producer sent an Android BLOB hardware buffer to a Vulkan consumer.
+After each CPU pattern change the GPU copied its first half to its second
+half and the producer checked every byte. Both 96 and 288 KiB passed all
+16 rounds on bundled Turnip. This path requires a shareable allocation at
+the producer. The guest compositor buffers sampled at those sizes
+were already backed by private writable mappings.
+
 ## Repeating the display measurement
 
 Build the input fixture with a JDK and Android SDK, then install it on the test phone.
