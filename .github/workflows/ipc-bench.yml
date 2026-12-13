@@ -6,29 +6,52 @@ on:
 permissions:
   contents: read
 jobs:
-  timing:
-    runs-on: ubuntu-24.04-arm
+  build:
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 3
-      - name: Compile both versions and run on the same CPU
+          fetch-depth: 0
+      - name: Compile both Android arm64 binaries with NDK r29
         run: |
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" >/dev/null; fi
+          cxx="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang++"
+          mkdir -p timing
           git show 92621a0042f0d56b4c70d196121e30db28c1d3b0:kernel/ipc.cpp > /tmp/ipc-control.cpp
           for version in control candidate; do
             ipc=kernel/ipc.cpp
             if [ "$version" = control ]; then ipc=/tmp/ipc-control.cpp; fi
-            c++ -I . -I kernel -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
-              .github/ipc-bench.cpp "$ipc" kernel/kevent.cpp kernel/shm.cpp -o "/tmp/$version"
+            "$cxx" -static -I . -I kernel -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+              .github/ipc-bench.cpp "$ipc" kernel/kevent.cpp kernel/shm.cpp -o "timing/$version"
           done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-ipc-timing
+          path: timing
+          if-no-files-found: error
+          retention-days: 1
+  timing:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-ipc-timing
+          path: timing
+      - name: Alternate the Android binaries on the same CPU
+        run: |
+          chmod +x timing/control timing/candidate
+          file timing/control timing/candidate
           python3 - <<'PY'
           import os, statistics, subprocess
           cpu = min(os.sched_getaffinity(0))
           os.sched_setaffinity(0, {cpu})
           times = {}
           for v in ['control', 'candidate', 'candidate', 'control'] * 3:
-              rows = subprocess.check_output(['/tmp/' + v], text=True).splitlines()
+              rows = subprocess.check_output(['timing/' + v], text=True).splitlines()
               for row in rows:
                   size, ns = row.split()
                   times.setdefault((v, int(size)), []).append(float(ns))
