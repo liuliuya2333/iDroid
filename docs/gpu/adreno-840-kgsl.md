@@ -1071,6 +1071,46 @@ half and the producer checked every byte. Both 96 and 288 KiB passed all
 the producer. The guest compositor buffers sampled at those sizes
 were already backed by private writable mappings.
 
+In a diagnostic build all 53 observed 96 or 288 KiB buffers came from
+the same QuartzCore call path in backboardd. That caller can also upload
+pixels directly to a texture. A stricter read-only linear alignment in
+the diagnostic bundle exercised its upload path. During two 21-second
+drags from matching Home Screens, the number of new large shadows fell
+from 24 to zero. P99 remained 33.24 ms, with 102.96 and 102.01 displayed
+FPS respectively. The packaged driver retains its alignment settings.
+
+### Guest clock reads during Home Screen interaction
+
+The architectural counter on this device runs at 19.2 MHz. The iOS clock
+runs at 24 MHz. In a 12.11-second part of a first-page drag, SpringBoard's
+main thread read absolute time 231,333 times and its other threads did so
+15,806 times. The corresponding counts in backboardd were 69 and 465,586.
+All those calls used the ordinary userspace syscall dispatcher.
+
+ikernel now places a read-only clock routine in its existing guest RX
+trampoline for the absolute and continuous time calls. Both use the same
+counter origin and integer conversion as the dispatcher. The routine
+checks the selector on entry and preserves the guest flags. With debugger
+probes configured, the calls still pass through the trap counter.
+
+On two launches per build, the median time per public absolute-time read
+in batches of 100,000 was 141.4 and 142.6 ns on the control and 78.3
+and 72.0 ns on the candidate. The on-device guest timebase test compared
+both public clocks with direct traps, wall time and timer deadlines. A
+separate fixture checked clock continuity across fork and monotonic reads
+on two threads during signal delivery. A native fixture ran the assembled
+reader against a 128-bit reference across seven counter rates and four
+elapsed-tick ranges. All 4,480 clock brackets and alternate-selector
+checks passed, including preservation of x16 and condition flags.
+
+Four 24-second first-page drags, in control / candidate / candidate /
+control order, reached 103.69 / 102.67 / 101.21 / 101.08 displayed FPS.
+P99 was 33.23 ms in all four. Each panel history was continuous. A
+separate 23-second control with CPU policy sampling reached 101.90 FPS.
+The two clusters advertised hardware maxima of 3.63 and 4.61 GHz. Across
+all 36 one-second samples bracketing that drag their policy ceilings were
+1.79 and 1.27 GHz, respectively, with battery temperature at 34.4–34.3 °C.
+
 ## Repeating the display measurement
 
 Build the input fixture with a JDK and Android SDK, then install it on the test phone.
