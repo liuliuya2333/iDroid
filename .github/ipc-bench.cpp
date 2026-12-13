@@ -13,7 +13,7 @@ int main() {
   shm::init();
   ipc::init(getpid());
   const uint32_t port = ipc::port_allocate(1);
-  for (unsigned bytes : {0u, 12u, 24u, 28u, 128u}) {
+  for (unsigned bytes : {0u, 12u, 24u, 28u, 32u, 128u}) {
     uint32_t send[40] = {20, 24 + bytes, port, 0, 0, 0x4321};
     uint32_t recv[40]{};
     auto one = [&](unsigned i) {

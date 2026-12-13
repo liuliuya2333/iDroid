@@ -24,7 +24,7 @@ jobs:
             ipc=kernel/ipc.cpp
             if [ "$version" = control ]; then ipc=/tmp/ipc-control.cpp; fi
             "$cxx" -static -I . -I kernel -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
-              .github/ipc-bench.cpp "$ipc" kernel/kevent.cpp kernel/shm.cpp -o "timing/$version"
+              .github/ipc-bench.cpp "$ipc" kernel/kevent.cpp kernel/shm.cpp kernel/darwin.cpp -ffunction-sections -fdata-sections -Wl,--gc-sections -o "timing/$version"
           done
       - uses: actions/upload-artifact@v7
         with:
